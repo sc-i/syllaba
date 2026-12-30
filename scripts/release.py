@@ -8,8 +8,13 @@ import subprocess
 import sys
 import xml.etree.ElementTree as ET
 
-DISTRIBUTION_APPROVED = False  # Local preparation only. Distribution requires a separate approval.
 REPO = "sc-i/syllaba"
+# Artifact eligibility only. Publishing additionally requires a version bump and successful builds.
+DISTRIBUTION_APPROVED = (
+    os.getenv('GITHUB_REPOSITORY') == REPO and os.getenv('GITHUB_REF') == 'refs/heads/main'
+    and os.getenv('GITHUB_REF_PROTECTED') == 'true'
+    and os.getenv('GITHUB_EVENT_NAME') in ('push', 'workflow_dispatch')
+)
 MANIFEST = "app/src/main/AndroidManifest.xml"
 PREFIX = "{http://schemas.android.com/apk/res/android}"
 ASSETS = ("linux-x86_64.tar.gz", "macos-arm64.tar.gz", "android-input.json")

@@ -1,9 +1,6 @@
 name: Pages
 on:
-  push:
-    branches: [main]
-    paths: ['site/**', 'scripts/site.py', 'VERSION', '.github/workflows/pages.yml']
-  workflow_dispatch:
+  workflow_call:
 permissions: {}
 concurrency:
   group: pages
@@ -39,11 +36,21 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
+      contents: read
       pages: write
       id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      - id: freshness
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          main_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          if [ -n "$main_sha" ] && [ "$main_sha" = "$GITHUB_SHA" ]; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          fi
       - id: deployment
+        if: steps.freshness.outputs.current == 'true'
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

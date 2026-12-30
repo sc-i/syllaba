@@ -97,6 +97,14 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
+  pages:
+    needs: [tests, cli, android]
+    if: needs.tests.outputs.approved == 'true' && github.repository == 'sc-i/syllaba' && github.ref == 'refs/heads/main' && github.ref_protected && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/pages.yml
   release:
     if: >-
       needs.tests.outputs.approved == 'true' && github.repository == 'sc-i/syllaba' && github.ref == 'refs/heads/main' &&
