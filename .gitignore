@@ -1,0 +1,10 @@
+/build/
+/target/
+/vendor/tinyasr/target/
+__pycache__/
+*.pyc
+*.jks
+*.keystore
+*.apk
+*.idsig
+/dist/

@@ -1,0 +1,131 @@
+name: Test, build and release
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RUST_VERSION: '1.100.0'
+  PYTHONDONTWRITEBYTECODE: '1'
+
+jobs:
+  tests:
+    outputs:
+      approved: ${{ steps.policy.outputs.approved }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: policy
+        run: python3 scripts/release.py eligibility >> "$GITHUB_OUTPUT"
+      - run: |
+          python3 scripts/release.py validate
+          python3 -m unittest discover -s tests -p 'test_*.py'
+          python3 tests/desktop_checks.py
+          bash scripts/unit.sh
+          python3 scripts/site.py
+          shellcheck scripts/*.sh
+  cli:
+    needs: tests
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            kind: linux-x86_64
+          - runner: macos-15
+            kind: macos-arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup override set "$RUST_VERSION"
+          if [[ "${{ matrix.kind }}" == macos-arm64 ]]; then export MACOSX_DEPLOYMENT_TARGET=15.0; fi
+          rustc --edition 2024 --test core/signal.rs -o "$RUNNER_TEMP/signal-tests"
+          "$RUNNER_TEMP/signal-tests"
+          bash scripts/desktop.sh
+          cargo test --offline --locked --manifest-path vendor/tinyasr/Cargo.toml --features c-api
+          python3 tests/decoder.py
+          python3 scripts/pack.py ${{ matrix.kind }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: needs.tests.outputs.approved == 'true' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && github.ref_protected && github.repository == 'sc-i/syllaba'
+        with:
+          name: release-${{ matrix.kind }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+  android:
+    needs: tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup override set "$RUST_VERSION"
+          rustup target add aarch64-linux-android x86_64-linux-android armv7-linux-androideabi i686-linux-android
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" "ndk;28.2.13676358"
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          bash scripts/native-modern.sh
+          bash scripts/apk.sh
+          python3 scripts/pack.py android
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: needs.tests.outputs.approved == 'true' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && github.ref_protected && github.repository == 'sc-i/syllaba'
+        with:
+          name: release-android-receipt
+          path: dist/*-android-input.json
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: needs.tests.outputs.approved == 'true' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && github.ref_protected && github.repository == 'sc-i/syllaba'
+        with:
+          name: unsigned-for-external-signing-${{ github.sha }}
+          path: build/Syllaba-unsigned.apk
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+  release:
+    if: >-
+      needs.tests.outputs.approved == 'true' && github.repository == 'sc-i/syllaba' && github.ref == 'refs/heads/main' &&
+      github.ref_protected && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    needs: [tests, cli, android]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    concurrency:
+      group: syllaba-release-main
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: plan
+        env:
+          BASE_SHA: ${{ github.event.before }}
+        run: python3 scripts/release.py plan >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.plan.outputs.release == 'true'
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist
+      - if: steps.plan.outputs.release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.before }}
+        run: python3 scripts/release.py publish

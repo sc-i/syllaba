@@ -1,0 +1,54 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="ru.stormcage.syllaba" android:versionCode="26" android:versionName="0.11.0">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
+    <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-feature android:name="android.hardware.microphone" android:required="false"/>
+    <!-- Limit discovery to return keyboards and user-selected web search handlers. -->
+    <queries>
+        <intent><action android:name="android.view.InputMethod"/></intent>
+        <intent><action android:name="android.intent.action.WEB_SEARCH"/></intent>
+    </queries>
+    <application android:name=".ImeSelection" android:label="@string/app_name" android:icon="@android:drawable/ic_btn_speak_now"
+        android:roundIcon="@android:drawable/ic_btn_speak_now" android:allowBackup="false"
+        android:theme="@style/AppTheme" android:extractNativeLibs="false"
+        android:usesCleartextTraffic="false" android:supportsRtl="true">
+        <activity android:name=".MainActivity" android:configChanges="uiMode" android:exported="true" android:launchMode="singleTop"
+            android:windowSoftInputMode="stateAlwaysHidden|adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>
+        <activity android:name=".ModelTasksActivity" android:exported="false"/>
+        <activity android:name=".AppearanceActivity" android:exported="false"/>
+        <activity android:name=".RecordingSettingsActivity" android:exported="false"/>
+        <activity android:name=".PrivacyActivity" android:exported="false" android:windowSoftInputMode="adjustResize"/>
+        <activity android:name=".PanelSettingsActivity" android:exported="false"/>
+        <activity android:name=".InputGuide" android:exported="false"/>
+        <activity android:name=".VoiceOptionsActivity" android:exported="false" android:windowSoftInputMode="adjustResize"/>
+        <activity android:name=".ReplacementsActivity" android:exported="false" android:windowSoftInputMode="adjustResize"/>
+        <activity android:name=".PreviewActivity" android:exported="false"/>
+        <activity android:name=".SettingsActivity" android:exported="true" android:windowSoftInputMode="adjustResize"/>
+        <activity android:name=".RecognizeActivity" android:configChanges="uiMode" android:windowSoftInputMode="stateAlwaysHidden|adjustResize" android:exported="true" android:excludeFromRecents="true"
+            android:theme="@style/SpeechLight">
+            <intent-filter>
+                <action android:name="android.speech.action.RECOGNIZE_SPEECH"/>
+                <action android:name="android.speech.action.WEB_SEARCH"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+            </intent-filter>
+        </activity>
+        <service android:name=".VoiceIme" android:label="@string/ime" android:exported="true"
+            android:permission="android.permission.BIND_INPUT_METHOD">
+            <intent-filter><action android:name="android.view.InputMethod"/></intent-filter>
+            <meta-data android:name="android.view.im" android:resource="@xml/ime"/>
+        </service>
+        <service android:name=".VoiceService" android:exported="true" android:label="@string/ime">
+            <intent-filter>
+                <action android:name="android.speech.RecognitionService"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+            </intent-filter>
+            <meta-data android:name="android.speech" android:resource="@xml/recognizer"/>
+        </service>
+    </application>
+</manifest>

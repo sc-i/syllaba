@@ -1,0 +1,79 @@
+"""Local post-signing verification. This program never takes a private key."""
+from pathlib import Path
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import zipfile
+from inspect_dist import inspect
+from release import DISTRIBUTION_APPROVED, digest, require, validate
+
+
+def compare(unsigned, signed):
+    with zipfile.ZipFile(unsigned) as source, zipfile.ZipFile(signed) as result:
+        require(source.namelist() == result.namelist() and len(set(result.namelist())) == len(result.namelist()),
+                'Changed APK entry list. Use v2/v3 without v1.')
+        for name in source.namelist():
+            require(source.read(name) == result.read(name), 'Payload mismatch: ' + name)
+
+
+def check_signer(report, fingerprint):
+    valid = re.findall(r'^Signer #[0-9]+ certificate SHA-256 digest: ([0-9a-fA-F]{64})$', report, re.M)
+    expect = fingerprint.replace(':', '').lower()
+    require(re.fullmatch('[a-f0-9]{64}', expect) and [s.lower() for s in valid] == [expect],
+            'Unexpected signing certificate')
+    for v in (2,3):
+        require(re.findall(rf'^Verified using v{v} scheme .*: (true|false)$', report, re.M)==['true'], 'Missing v2/v3 signature')
+    require(not re.search(r'^Verified using v[14] scheme .*: true$', report, re.M), 'Unexpected v1 or v4')
+
+
+def verify_receipt(path, unsigned, commit, version, code, checksum):
+    require(re.fullmatch('[0-9a-f]{40}',commit) and re.fullmatch('[0-9a-f]{64}',checksum)
+            and digest(path)==checksum, 'Untrusted receipt or commit')
+    receipt=json.loads(path.read_bytes())
+    require(receipt == dict(commit=commit, package='ru.stormcage.syllaba', version=version,
+                            version_code=code, installable=False, signing_eligible=True, unsigned_sha256=digest(unsigned))
+            and receipt['signing_eligible'] is True and receipt['installable'] is False,
+            'Untrusted input. Check eligibility, release commit and unsigned APK hash.')
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('receipt', type=Path)
+    parser.add_argument('unsigned', type=Path)
+    parser.add_argument('signed', type=Path)
+    parser.add_argument('--cert-sha256', required=True)
+    parser.add_argument('--commit', required=True)
+    parser.add_argument('--receipt-sha256', required=True)
+    a = parser.parse_args()
+    version, code = validate()
+    require(DISTRIBUTION_APPROVED, 'Release approval required before signed output')
+    require(all(p.is_file() and not p.is_symlink() for p in (a.receipt,a.unsigned,a.signed)), 'Use regular files')
+    verify_receipt(a.receipt,a.unsigned,a.commit,version,code,a.receipt_sha256)
+    signed_hash = digest(a.signed)
+    bt = Path(os.environ['ANDROID_HOME'])/'build-tools/35.0.0'
+    inspect(a.unsigned)
+    inspect(a.signed)
+    compare(a.unsigned, a.signed)
+    subprocess.run([bt/'zipalign', '-P', '16', '-c', '4', a.signed], check=True)
+    report = subprocess.check_output([bt/'apksigner', 'verify', '--verbose', '--print-certs', a.signed], text=True)
+    check_signer(report, a.cert_sha256)
+    info = subprocess.check_output([bt/'aapt2','dump','badging',a.signed], text=True)
+    require(f"package: name='ru.stormcage.syllaba' versionCode='{code}' versionName='{version}'" in info,
+            'Wrong app or version')
+    output = Path('build/signed')/f'syllaba-{version}-android.apk'
+    output.parent.mkdir(exist_ok=True, parents=True)
+    with output.open('xb') as f, a.signed.open('rb') as original:
+        shutil.copyfileobj(original, f)
+    sha = hashlib.sha256(output.read_bytes()).hexdigest()
+    require(sha==signed_hash, 'Signed APK changed')
+    with output.with_suffix('.apk.sha256').open('x') as sums:
+        sums.write(f'{sha}  {output.name}\n')
+    print(sha, output.name)
+
+
+if __name__ == '__main__':
+    main()

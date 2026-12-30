@@ -1,0 +1,57 @@
+#!/usr/bin/env python3
+"""Build and validate the self-contained Pages site from the repository root."""
+from html.parser import HTMLParser
+from pathlib import Path
+import re
+import shutil
+from urllib.parse import urlparse
+
+ROOT = Path(__file__).resolve().parent.parent
+SITE = ROOT / 'site'
+OUT = ROOT / 'build' / 'pages'
+FILES = ('index.html', 'style.css', 'app.js')
+
+class Links(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.ids, self.links = set(), []
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if 'id' in attrs:
+            if attrs['id'] in self.ids:
+                raise ValueError('duplicate id: ' + attrs['id'])
+            self.ids.add(attrs['id'])
+        for name in ('href', 'src', 'srcset'):
+            if name in attrs:
+                self.links.append(attrs[name])
+
+def main():
+    version = (ROOT / 'VERSION').read_text(encoding='utf-8').strip()
+    if not re.fullmatch(r'\d+\.\d+\.\d+', version):
+        raise ValueError('VERSION must be a plain semantic version')
+    if OUT.exists():
+        shutil.rmtree(OUT)
+    OUT.mkdir(parents=True)
+    for name in FILES:
+        data = (SITE / name).read_text(encoding='utf-8').replace('__VERSION__', version)
+        (OUT / name).write_text(data, encoding='utf-8')
+    parser = Links()
+    parser.feed((OUT / 'index.html').read_text(encoding='utf-8'))
+    for link in parser.links:
+        parsed = urlparse(link)
+        if parsed.query or parsed.params or parsed.netloc and not parsed.scheme:
+            raise ValueError('invalid link')
+        if parsed.scheme:
+            if parsed.scheme != 'https' or parsed.netloc != 'github.com' or parsed.path not in ('/sc-i/syllaba','/sc-i/syllaba/releases','/sc-i/syllaba/blob/main/NOTICE.md','/sc-i/syllaba/blob/main/README.md'):
+                raise ValueError('unexpected external link: ' + link)
+        elif link.startswith('#'):
+            if link[1:] not in parser.ids:
+                raise ValueError('missing anchor: ' + link)
+        elif link.startswith('/') or '..' in Path(link).parts or not (OUT / link).is_file():
+            raise ValueError('invalid relative path: ' + link)
+    if set(p.name for p in OUT.iterdir()) != set(FILES):
+        raise ValueError('unexpected output files')
+    print(f'Pages {version}: {len(FILES)} files and {len(parser.links)} links validated for /syllaba/')
+
+if __name__ == '__main__':
+    main()

@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
+  <meta name="description" content="Голосовая клавиатура и редактор для Android. Расшифровка файлов из командной строки. Распознавание речи на устройстве.">
+  <title>Syllaba — диктовка на устройстве</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body id="top">
+<header class="wrap top">
+  <a class="brand" href="#top">Syllaba</a>
+  <nav aria-label="Разделы"><a href="#features">Возможности</a><a href="#privacy">Приватность</a><a href="#install">Запуск</a></nav>
+  <a class="release" href="https://github.com/sc-i/syllaba/releases">Релизы ↗</a>
+</header>
+<main>
+  <section class="wrap hero">
+    <div>
+      <p class="badge">Без аккаунта и сети</p>
+      <h1>Вы говорите.<br><span>Текст остаётся<br>у вас.</span></h1>
+      <p class="lead">Syllaba превращает русскую, английскую и украинскую речь в текст. Диктуйте на Android или расшифровывайте файлы на компьютере. Язык можно выбрать вручную или определить автоматически.</p>
+      <div class="actions"><a class="primary" href="#install">Как запустить</a><a class="secondary" href="#features">Возможности</a></div>
+    </div>
+    <section class="demo" aria-label="Пример диктовки">
+      <div class="row"><strong><i></i><span id="status" role="status">Пример диктовки</span></strong><span id="time">00:00</span></div>
+      <p id="sample" aria-live="polite">В субботу поедем к морю<span>…</span></p>
+      <div class="buttons"><button id="reset" aria-label="Сбросить пример" title="Сбросить пример">↺</button>
+        <button id="demo-button" class="primary"><span>Начать</span></button>
+        <button id="pause" aria-label="Пауза" title="Пауза" disabled>Ⅱ</button></div>
+      <p class="caption">Готовая фраза · микрофон не используется</p>
+    </section>
+  </section>
+  <section class="wrap features" id="features" aria-label="Возможности">
+    <article><h2>Голосовая клавиатура</h2><p>Диктуйте в поле ввода Android. Включите подтверждение, чтобы проверять фразу перед вставкой.</p></article>
+    <article><h2>Словарь и замены</h2><p>Добавьте названия и термины. Для частых исправлений задайте правила замены целых слов.</p></article>
+    <article><h2>Расшифровка файлов</h2><p>Из командной строки получите текст, JSON или субтитры SRT и VTT. Время в субтитрах приблизительное.</p></article>
+  </section>
+  <section class="wrap privacy" id="privacy">
+    <h2>Что остаётся<br>на устройстве</h2>
+    <div><p>Распознавание идёт локально. Историю текста и сохранение звука на Android нужно включать отдельно. При вставке текст получит выбранное приложение. Если включить показ черновика в поле, оно может получить и промежуточный текст. При копировании текст попадёт в буфер обмена.</p>
+    <p>Если вы запросите дополнительные модели, Hugging Face увидит запрос файла. Звук и текст в этот запрос не входят. При веб-поиске выбранное приложение может передать запрос в сеть.</p></div>
+  </section>
+  <section class="wrap install" id="install">
+    <h2>Запуск</h2><p>Версия исходников <b>__VERSION__</b>. Четыре встроенные модели работают без сети.</p>
+    <div class="cards">
+      <article><h3>Android 8 и новее</h3>
+        <p>Если в релизе есть подписанный APK, сверьте SHA-256 и установите файл. Для диктовки разрешите доступ к микрофону. Для ввода в других приложениях включите клавиатуру Syllaba в настройках Android.</p>
+        <a href="https://github.com/sc-i/syllaba/releases">Проверить релизы ↗</a>
+      </article>
+      <article><h3>Linux и macOS</h3>
+        <p>Для Linux x86-64 с glibc 2.39 и macOS 15 на Apple Silicon подготовлены инструкции по сборке. Установите Python 3.10+ и соберите движок из исходников.</p>
+        <pre><code>python3 desktop/syllaba.py --language ru speech.wav</code></pre>
+        <p>Подойдёт WAV PCM16, моно, 16 кГц, до пяти минут. Утилита работает с файлами.</p>
+        <a href="https://github.com/sc-i/syllaba/blob/main/README.md">Сборка и примеры ↗</a>
+      </article>
+    </div>
+  </section>
+</main>
+<footer class="wrap"><a class="brand" href="#top">Syllaba</a>
+  <a href="https://github.com/sc-i/syllaba">Исходный код ↗</a><a href="https://github.com/sc-i/syllaba/blob/main/NOTICE.md">Лицензии ↗</a>
+</footer>
+</body></html>

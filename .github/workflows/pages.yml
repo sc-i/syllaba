@@ -1,0 +1,49 @@
+name: Pages
+on:
+  push:
+    branches: [main]
+    paths: ['site/**', 'scripts/site.py', 'VERSION', '.github/workflows/pages.yml']
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: pages
+  cancel-in-progress: false
+jobs:
+  build:
+    outputs:
+      approved: ${{ steps.policy.outputs.approved }}
+    if: github.repository == 'sc-i/syllaba' && github.ref == 'refs/heads/main' && github.ref_protected
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: policy
+        run: python3 scripts/release.py eligibility >> "$GITHUB_OUTPUT"
+      - run: |
+          python3 scripts/site.py
+          tar --format=ustar --owner=0 --group=0 --numeric-owner --mtime=@0 -C build/pages -cf artifact.tar .
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.policy.outputs.approved == 'true'
+        with:
+          name: github-pages
+          path: artifact.tar
+          if-no-files-found: error
+          retention-days: 1
+  deploy:
+    if: needs.build.outputs.approved == 'true'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

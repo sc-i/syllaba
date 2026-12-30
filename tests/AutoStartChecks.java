@@ -1,0 +1,115 @@
+package ru.stormcage.syllaba;
+
+/** Runs with just javac. No microphone, Android device or signing key needed. */
+public final class AutoStartChecks {
+    public static void main(String[] args) {
+        AutoStartGate g = new AutoStartGate(false);
+        g.observe(true, 0);
+        require(!g.take(20, true), "already selected at startup");
+        g.observe(false, 40);
+        require(!g.take(60, true), "different keyboard");
+        g.observe(true, 80);
+        g.observe(true, 100);
+        require(g.take(140, true), "first open after switch");
+        g.observe(true, 160);
+        require(!g.take(170, true), "field changed after start");
+        g.observe(false, 200);
+        g.observe(true, 210);
+        require(!g.take(220, false) && !g.take(230, true), "blocked or restarting editor");
+        g.observe(false, 240);
+        g.observe(true, 260);
+        g.discard();
+        require(!g.take(270, true), "hidden before start");
+        g.observe(false, 280);
+        g.observe(true, 290);
+        g.observe(true, 3900);
+        require(!g.take(4000, true), "expired selection");
+        g.observe(false, 4100);
+        g = new AutoStartGate(g.wasAway());
+        g.observe(true, 5000);
+        require(g.take(5200, true), "switch with cold service");
+        g = new AutoStartGate(g.wasAway());
+        g.observe(true, 6000);
+        require(!g.take(6100, true), "service restart");
+        g.observe(false, 6200);
+        g.observe(true, 6400);
+        require(g.take(6600, true), "second intentional switch");
+        g = new AutoStartGate(false);
+        g.selected(6700);
+        require(g.ready(6750) && g.take(6800, true), "protected switch arrived first");
+        g.selected(6900);
+        require(!g.take(6950, true), "late duplicate broadcast");
+        g.observe(false, 7000);
+        g.observe(true, 7200);
+        g.selected(7300);
+        require(g.take(7400, true), "setting and broadcast");
+        g.selected(7410);
+        require(!g.ready(7420), "cannot re-arm after success");
+        g.observe(false, 7500);
+        g.observe(true, 7700);
+        g.discard();
+        g.selected(7800);
+        require(!g.ready(7900), "cannot re-arm after dismissal");
+        g = new AutoStartGate(false);
+        g.observe(true, 0);
+        require(!g.requestPanel(220), "no popup on ordinary focus");
+        g.observe(false, 500);
+        g.observe(true, 600);
+        require(g.requestPanel(820), "recover missing WebView keyboard");
+        require(!g.requestPanel(900), "only one request");
+        require(g.take(920, true), "show does not consume microphone opportunity");
+        require(!g.requestPanel(925), "no reopen after start");
+        g.observe(false, 1000);
+        g.observe(true, 1010);
+        g.discard();
+        require(!g.requestPanel(1230) && !g.take(1240,true), "cancelled while switching");
+        g.observe(false, 1300);
+        g.observe(true, 1320);
+        require(!g.requestPanel(4000), "expired panel recovery");
+        g.observe(false, 5000);
+        g.observe(true, 5020);
+        require(g.requestPanel(5240) && !g.take(5280,false), "manual mode can show without audio");
+        require(AutoStartGate.transientHide(40,false,false,true), "immediate WebView hide");
+        require(!AutoStartGate.transientHide(40,true,false,true), "editor finishing");
+        require(!AutoStartGate.transientHide(40,false,true,true), "active dictation");
+        require(!AutoStartGate.transientHide(40,false,false,false), "explicit dismissal");
+        require(!AutoStartGate.transientHide(90,false,false,true), "normal hide");
+        require(AutoStartGate.STABLE_VIEW_MS > 90 && AutoStartGate.PANEL_CHECK_MS > AutoStartGate.STABLE_VIEW_MS,
+            "stabilize before capture");
+        g = new AutoStartGate(true);
+        g.observe(true, 10);
+        g.preparingView(500);
+        require(g.take(3170, true), "cold first frame of the same editor");
+        g.preparingView(3180);
+        require(!g.take(3181, true), "spent startup cannot be revived");
+        g.observe(false, 3990);
+        g.observe(true, 4000);
+        g.preparingView(6520);
+        require(!g.take(6540, true), "too late to prepare");
+        g.observe(false, 6700);
+        g.observe(true, 7000);
+        g.preparingView(7090);
+        g.preparingView(8600);
+        require(g.ready(10500), "admitted cold frame can finish after 3.5 seconds");
+        require(!g.take(11301, true), "repeated callbacks never prolong startup");
+        g.observe(false, 12100);
+        g.observe(true, 12200);
+        g.preparingView(12240);
+        g.discard();
+        require(!g.take(12500, true), "detached or changed editor during startup");
+        g.observe(false, 13000);
+        g.observe(true, 13100);
+        g.preparingView(13200);
+        g.preparingView(16000);
+        require(g.take(17000,true), "cold view admitted before expensive inflation");
+        require(!g.take(17002,true), "slow view still consumes just one switch");
+        g.observe(false, 18000);
+        g.observe(true, 18100);
+        require(!g.requestPanel(20601), "ordinary editor cannot use the frame budget");
+        System.out.println("PASS: 38 keyboard selection checks");
+    }
+
+    private static void require(boolean ok, String step) {
+        if (!ok) throw new AssertionError(step);
+    }
+}

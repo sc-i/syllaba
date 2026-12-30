@@ -1,0 +1,5 @@
+<resources>
+    <item type="id" name="review_select_word" />
+    <item type="id" name="review_select_all" />
+    <item type="id" name="review_clear_selection" />
+</resources>
