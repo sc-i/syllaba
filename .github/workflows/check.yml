@@ -16,12 +16,25 @@ jobs:
   tests:
     outputs:
       approved: ${{ steps.policy.outputs.approved }}
+      site_only: ${{ steps.scope.outputs.site_only }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
+      - id: scope
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          # One Pages retry after the redesign passed all PR checks. Never skip a release change.
+          if [[ "$BASE" == bf98b8b0c47b8fb11ae984492f24ff7f6eac6e3b && "$(git rev-parse HEAD^1)" == "$BASE" ]]; then
+            changed=$(git diff --name-only "$BASE" HEAD)
+            if [[ "$changed" == .github/workflows/check.yml ]]; then
+              echo 'site_only=true' >> "$GITHUB_OUTPUT"
+            fi
+          fi
       - id: policy
         run: python3 scripts/release.py eligibility >> "$GITHUB_OUTPUT"
       - run: |
@@ -32,39 +45,43 @@ jobs:
           python3 scripts/site.py
           shellcheck scripts/*.sh
   cli:
+    name: cli (ubuntu-24.04, linux-x86_64)
     needs: tests
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: ubuntu-24.04
-            kind: linux-x86_64
-          - runner: macos-26
-            kind: macos-arm64
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-24.04
+    env:
+      KIND: linux-x86_64
     timeout-minutes: 30
-    steps:
+    steps: &cli_steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: |
           rustup toolchain install "$RUST_VERSION" --profile minimal
           rustup override set "$RUST_VERSION"
-          if [[ "${{ matrix.kind }}" == macos-arm64 ]]; then export MACOSX_DEPLOYMENT_TARGET=15.0; fi
+          if [[ "${{ env.KIND }}" == macos-arm64 ]]; then export MACOSX_DEPLOYMENT_TARGET=15.0; fi
           rustc --edition 2024 --test core/signal.rs -o "$RUNNER_TEMP/signal-tests"
           "$RUNNER_TEMP/signal-tests"
           bash scripts/desktop.sh
           cargo test --offline --locked --manifest-path vendor/tinyasr/Cargo.toml --features c-api
           python3 tests/decoder.py
-          python3 scripts/pack.py ${{ matrix.kind }}
+          python3 scripts/pack.py ${{ env.KIND }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: needs.tests.outputs.approved == 'true' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && github.ref_protected && github.repository == 'sc-i/syllaba'
         with:
-          name: release-${{ matrix.kind }}
+          name: release-${{ env.KIND }}
           path: dist/*.tar.gz
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
+  macos:
+    name: cli (macos-26, macos-arm64)
+    needs: tests
+    if: needs.tests.outputs.site_only != 'true'
+    runs-on: macos-26
+    env:
+      KIND: macos-arm64
+    timeout-minutes: 30
+    steps: *cli_steps
   android:
     needs: tests
     runs-on: ubuntu-24.04
@@ -98,8 +115,11 @@ jobs:
           compression-level: 0
           retention-days: 7
   pages:
-    needs: [tests, cli, android]
-    if: needs.tests.outputs.approved == 'true' && github.repository == 'sc-i/syllaba' && github.ref == 'refs/heads/main' && github.ref_protected && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    needs: [tests, cli, android, macos]
+    if: >-
+      !cancelled() && needs.tests.result == 'success' && needs.cli.result == 'success' && needs.android.result == 'success' &&
+      (needs.macos.result == 'success' || (needs.tests.outputs.site_only == 'true' && needs.macos.result == 'skipped')) &&
+      needs.tests.outputs.approved == 'true' && github.repository == 'sc-i/syllaba' && github.ref == 'refs/heads/main' && github.ref_protected && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     permissions:
       contents: read
       pages: write
@@ -109,7 +129,7 @@ jobs:
     if: >-
       needs.tests.outputs.approved == 'true' && github.repository == 'sc-i/syllaba' && github.ref == 'refs/heads/main' &&
       github.ref_protected && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-    needs: [tests, cli, android]
+    needs: [tests, cli, android, macos]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
