@@ -4,6 +4,9 @@ from html.parser import HTMLParser
 from pathlib import Path
 import re
 import shutil
+import sys
+from history import render
+from release import GitHub
 from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -32,8 +35,10 @@ def main():
     if OUT.exists():
         shutil.rmtree(OUT)
     OUT.mkdir(parents=True)
+    latest, history = render(GitHub().pages('releases') if sys.argv[1:] == ['--releases'] else [])
     for name in FILES:
         data = (SITE / name).read_text(encoding='utf-8').replace('__VERSION__', version)
+        data = data.replace('__LATEST__', ' ' + latest if latest else '').replace('__HISTORY__', history)
         (OUT / name).write_text(data, encoding='utf-8')
     parser = Links()
     parser.feed((OUT / 'index.html').read_text(encoding='utf-8'))
@@ -42,6 +47,8 @@ def main():
         if parsed.query or parsed.params or parsed.netloc and not parsed.scheme:
             raise ValueError('invalid link')
         if parsed.scheme:
+            if re.fullmatch(r'https://github\.com/sc-i/syllaba/releases/(?:tag/v[0-9]+\.[0-9]+\.[0-9]+|download/v[0-9]+\.[0-9]+\.[0-9]+/(?:SHA256SUMS|Syllaba-[0-9.]+\.apk|syllaba-[0-9.]+-(?:linux-x86_64|macos-arm64)\.tar\.gz))', link):
+                continue
             if parsed.scheme != 'https' or parsed.netloc != 'github.com' or parsed.path not in ('/sc-i/syllaba','/sc-i/syllaba/releases','/sc-i/syllaba/blob/main/NOTICE.md','/sc-i/syllaba/blob/main/README.md'):
                 raise ValueError('unexpected external link: ' + link)
         elif link.startswith('#'):

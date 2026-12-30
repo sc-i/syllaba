@@ -129,12 +129,14 @@ def assets_for(release):
     return {a["name"]: a.get("digest") for a in release["assets"] if a["state"] == "uploaded"}
 
 
-def reconcile(api, version, commit, files, notes):
+def reconcile(api, version, commit, files, notes, *, draft_only=False, draft_id=None):
     tag = "v" + version
     marker = f"<!-- syllaba {commit} -->"
     target = api.tag(tag)
     require(target in (None, commit), "Conflicting tag, refusing to move it")
     release = api.find(tag)
+    if draft_id is not None:
+        require(release and release['id'] == draft_id and release['draft'] and not release['prerelease'], 'Draft changed')
     if release:
         require(target == commit and marker in (release.get("body") or ""), "Unmanaged release")
     if target is None:
@@ -160,6 +162,9 @@ def reconcile(api, version, commit, files, notes):
     require(ready and ready["id"] == release["id"] and ready["draft"] and
             assets_for(ready) == expected and len(ready["assets"]) == len(files), "Upload incomplete")
     require(api.tag(tag) == commit, "Tag changed during upload")
+    if draft_only:
+        print(tag, 'draft verified; awaiting signed APK')
+        return
     api.publish(ready)
     require(not api.find(tag)["draft"], "Publication incomplete")
 
@@ -204,8 +209,8 @@ def publish():
              f"[Инструкция и лицензии](https://github.com/{REPO}/tree/v{version}#readme)")
     base = env.get("BASE_SHA") or git("rev-parse", "HEAD^1")
     changes = git("diff", "--shortstat", base, commit)
-    reconcile(api, version, commit, files, notes + "\n\n" + changes + "\n"
-              + f"[Изменения](https://github.com/{REPO}/compare/{base}...{commit})")
+    reconcile(api, version, commit, files[:-1], notes + "\n\n" + changes + "\n"
+              + f"[Изменения](https://github.com/{REPO}/compare/{base}...{commit})", draft_only=True)
 
 
 if __name__ == "__main__":

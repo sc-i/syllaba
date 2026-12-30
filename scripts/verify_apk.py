@@ -48,6 +48,7 @@ def main():
     parser.add_argument('--cert-sha256', required=True)
     parser.add_argument('--commit', required=True)
     parser.add_argument('--receipt-sha256', required=True)
+    parser.add_argument('--publish', action='store_true', help='Complete an existing checked draft after local verification')
     a = parser.parse_args()
     version, code = validate()
     # The protected build issued the receipt. Verification happens offline, outside Actions.
@@ -74,6 +75,33 @@ def main():
     with output.with_suffix('.apk.sha256').open('x') as sums:
         sums.write(f'{sha}  {output.name}\n')
     print(sha, output.name)
+    if a.publish:
+        finish(version, a.commit, a.receipt_sha256, output, sha)
+
+
+def finish(version, commit, receipt_hash, signed, signed_hash):
+    from tempfile import TemporaryDirectory
+    from release import ASSETS, GitHub, REPO, git, prepare, reconcile
+    tag = 'v' + version
+    api = GitHub()
+    require(git('rev-parse', 'HEAD') == commit and api.tag(tag) == commit, 'Wrong tag or checkout')
+    draft = api.find(tag)
+    require(draft and draft['draft'] and not draft['prerelease'] and
+            f'<!-- syllaba {commit} -->' in (draft.get('body') or ''), 'Expected managed stable draft')
+    with TemporaryDirectory() as tmp:
+        directory = Path(tmp)
+        for suffix in ASSETS:
+            name = f'syllaba-{version}-{suffix}'
+            subprocess.run(['gh', 'release', 'download', tag, '--repo', REPO, '--pattern', name,
+                            '--dir', tmp], check=True)
+        files = prepare(directory, version, commit)
+        require(digest(files[-2]) == receipt_hash, 'Receipt changed')
+        apk = directory / f'Syllaba-{version}.apk'
+        shutil.copyfile(signed, apk)
+        require(digest(apk) == signed_hash, 'APK changed')
+        files[-1].write_text(f'{signed_hash}  {apk.name}\n' + files[-1].read_text(), newline='\n')
+        reconcile(api, version, commit, [*files[:-1], apk, files[-1]], '', draft_id=draft['id'])
+    subprocess.run(['gh', 'workflow', 'run', 'check.yml', '--repo', REPO, '--ref', 'main'], check=True)
 
 
 if __name__ == '__main__':

@@ -1,0 +1,32 @@
+"""Render published stable GitHub Releases without browser-side API calls."""
+from html import escape
+import re
+from release import REPO, semver
+
+BASE = f'https://github.com/{REPO}/releases'
+
+
+def render(items):
+    stable = [r for r in items if not r['draft'] and not r['prerelease']
+              and re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+', r['tag_name'])]
+    stable.sort(key=lambda r: semver(r['tag_name'][1:]), reverse=True)
+    if not stable:
+        return '', f'<a href="{BASE}">Релизы на GitHub ↗</a>'
+    cards = []
+    for r in stable:
+        tag = r['tag_name']
+        v = tag[1:]
+        present = {a['name'] for a in r['assets'] if a['state'] == 'uploaded'}
+        files = [(f'Syllaba-{v}.apk', 'Android · APK'),
+                 (f'syllaba-{v}-linux-x86_64.tar.gz', 'Linux · x86-64'),
+                 (f'syllaba-{v}-macos-arm64.tar.gz', 'macOS · Apple Silicon'),
+                 ('SHA256SUMS', 'SHA-256')]
+        links = ''.join(f'<a href="{BASE}/download/{tag}/{name}">{label}</a>'
+                        for name, label in files if name in present)
+        text = re.sub(r'<!--.*?-->', '', r.get('body') or '', flags=re.S).strip()
+        summary = escape(text.split('\n\n', 1)[0].strip()[:450])
+        date = escape((r.get('published_at') or '')[:10])
+        cards.append(f'<article><h3><a href="{BASE}/tag/{tag}">Syllaba {v} ↗</a> <small>{date}</small></h3>'
+                     f'<p>{summary}</p><div class="downloads">{links}</div>'
+                     f'<a href="{BASE}/tag/{tag}">Все изменения и исходники ↗</a></article>')
+    return stable[0]['tag_name'][1:], ''.join(cards)
