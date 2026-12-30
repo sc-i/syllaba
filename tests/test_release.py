@@ -100,6 +100,20 @@ class Protocol(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'Protected'):
                 r.publish()
 
+    def test_distribution_policy(self):
+        import os
+        import subprocess
+        env = dict(os.environ, GITHUB_EVENT_NAME='push', GITHUB_REF='refs/heads/main',
+                   GITHUB_REF_PROTECTED='true', GITHUB_REPOSITORY='sc-i/syllaba')
+        def decision(**overrides):
+            return subprocess.check_output([sys.executable, 'scripts/release.py', 'eligibility'],
+                                           env=dict(env, **overrides), text=True).strip()
+        self.assertEqual(decision(), 'approved=true')
+        self.assertEqual(decision(GITHUB_EVENT_NAME='workflow_dispatch'), 'approved=true')
+        for change in (dict(GITHUB_REF_PROTECTED='false'), dict(GITHUB_EVENT_NAME='pull_request'),
+                       dict(GITHUB_REF='refs/heads/feature'), dict(GITHUB_REPOSITORY='fork/syllaba')):
+            self.assertEqual(decision(**change), 'approved=false')
+
     def test_numeric(self):
         self.assertTrue(r.bump(('0.9.9',12),('0.10.0',13)))
         self.assertFalse(r.bump(('1.0.0',12),('1.0.0',12)))
