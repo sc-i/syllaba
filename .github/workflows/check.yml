@@ -39,7 +39,7 @@ jobs:
         include:
           - runner: ubuntu-24.04
             kind: linux-x86_64
-          - runner: macos-15
+          - runner: macos-26
             kind: macos-arm64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
