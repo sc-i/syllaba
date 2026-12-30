@@ -23,7 +23,7 @@
       <p class="badge">Без аккаунта и сети</p>
       <h1>Вы говорите.<br><span>Текст остаётся<br>у вас.</span></h1>
       <p class="lead">Syllaba превращает русскую, английскую и украинскую речь в текст. Диктуйте на Android или расшифровывайте файлы на компьютере. Язык можно выбрать вручную или определить автоматически.</p>
-      <div class="actions"><a class="primary" href="#install">Как запустить</a><a class="secondary" href="#features">Возможности</a></div>
+      <div class="actions"><a class="primary" href="#releases">Скачать__LATEST__</a><a class="secondary" href="#install">Как запустить</a></div>
     </div>
     <section class="demo" aria-label="Пример диктовки">
       <div class="row"><strong><i></i><span id="status" role="status">Пример диктовки</span></strong><span id="time">00:00</span></div>
@@ -44,6 +44,11 @@
     <div><p>Распознавание идёт локально. Историю текста и сохранение звука на Android нужно включать отдельно. При вставке текст получит выбранное приложение. Если включить показ черновика в поле, оно может получить и промежуточный текст. При копировании текст попадёт в буфер обмена.</p>
     <p>Если вы запросите дополнительные модели, Hugging Face увидит запрос файла. Звук и текст в этот запрос не входят. При веб-поиске выбранное приложение может передать запрос в сеть.</p></div>
   </section>
+  <section class="wrap history" id="releases">
+    <h2>История версий</h2>
+    <p>Выберите свою платформу. APK версии 0.11.0 подписан тестовым сертификатом Android Debug.</p>
+    __HISTORY__
+  </section>
   <section class="wrap install" id="install">
     <h2>Запуск</h2><p>Версия исходников <b>__VERSION__</b>. Четыре встроенные модели работают без сети.</p>
     <div class="cards">
@@ -52,7 +57,7 @@
         <a href="https://github.com/sc-i/syllaba/releases">Проверить релизы ↗</a>
       </article>
       <article><h3>Linux и macOS</h3>
-        <p>Для Linux x86-64 с glibc 2.39 и macOS 15 на Apple Silicon подготовлены инструкции по сборке. Установите Python 3.10+ и соберите движок из исходников.</p>
+        <p>Для Linux x86-64 с glibc 2.39 и macOS 15+ на Apple Silicon скачайте архив выше. Установите Python 3.10+, распакуйте архив и перейдите в каталог <code>syllaba</code>.</p>
         <pre><code>python3 desktop/syllaba.py --language ru speech.wav</code></pre>
         <p>Подойдёт WAV PCM16, моно, 16 кГц, до пяти минут. Утилита работает с файлами.</p>
         <a href="https://github.com/sc-i/syllaba/blob/main/README.md">Сборка и примеры ↗</a>

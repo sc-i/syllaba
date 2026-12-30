@@ -60,6 +60,15 @@ class Protocol(unittest.TestCase):
     def sync(self):
         r.reconcile(self.api,'1.0.0', SHA, self.files, 'notes')
 
+    def test_wait_for_signature(self):
+        for _ in range(2):
+            r.reconcile(self.api, '1.0.0', SHA, self.files[:-1], 'notes', draft_only=True)
+        self.assertTrue(self.api.release['draft'])
+        self.assertNotIn('publish', self.api.calls)
+        self.assertNotIn('SHA256SUMS', self.api.calls)
+        self.sync()
+        self.assertFalse(self.api.release['draft'])
+
     def test_repeat(self):
         self.sync()
         calls = self.api.calls[:]
