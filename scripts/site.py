@@ -35,9 +35,26 @@ def main():
     if OUT.exists():
         shutil.rmtree(OUT)
     OUT.mkdir(parents=True)
-    latest, history = render(GitHub().pages('releases') if sys.argv[1:] == ['--releases'] else [])
+    releases = list(GitHub().pages('releases')) if sys.argv[1:] == ['--releases'] else []
+    latest, history = render(releases)
+    files = {a['name'] for r in releases if r['tag_name'] == 'v' + latest and not r['draft'] and not r['prerelease']
+             for a in r['assets'] if a['state'] == 'uploaded'}
+    catalog = (ROOT / 'app/src/main/java/ru/stormcage/syllaba/ModelCatalog.java').read_text(encoding='utf-8')
+    packs = re.findall(r'new Languages\.Pack\(.*?, "([^"]+)"\)', catalog)
+    builtin = next(p for p in packs if p == 'en,ru,uk')
+    codes = {re.split('[-_]', c)[0] for p in packs for c in p.split(',')} - set(builtin.split(','))
+    if not codes or any(not re.fullmatch('[a-z]{2,3}', code) for code in codes):
+        raise ValueError('Invalid language catalog')
+    links = {'__APK__': f'Syllaba-{latest}.apk', '__LINUX__': f'syllaba-{latest}-linux-x86_64.tar.gz',
+             '__MAC__': f'syllaba-{latest}-macos-arm64.tar.gz'}
     for name in FILES:
         data = (SITE / name).read_text(encoding='utf-8').replace('__VERSION__', version)
+        for placeholder, asset in links.items():
+            target = f'https://github.com/sc-i/syllaba/releases/download/v{latest}/{asset}' if asset in files else '#releases'
+            data = data.replace(placeholder, target)
+        data = data.replace('__PACKS__', ','.join(sorted(codes)))
+        data = data.replace('__SIGN_RU__', '· Тестовая подпись Android Debug' if latest == '0.11.0' else '')
+        data = data.replace('__SIGN_EN__', '· Test signature (Android Debug)' if latest == '0.11.0' else '')
         data = data.replace('__LATEST__', ' ' + latest if latest else '').replace('__HISTORY__', history)
         (OUT / name).write_text(data, encoding='utf-8')
     parser = Links()

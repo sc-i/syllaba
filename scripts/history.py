@@ -25,8 +25,12 @@ def render(items):
                         for name, label in files if name in present)
         text = re.sub(r'<!--.*?-->', '', r.get('body') or '', flags=re.S).strip()
         summary = escape(text.split('\n\n', 1)[0].strip()[:450])
+        english = 'See the release notes on GitHub.'
+        if v == '0.11.0':
+            summary = 'Первый выпуск: голосовая клавиатура и редактор для Android, расшифровка файлов для Linux и macOS.'
+            english = 'First release: Android voice keyboard and editor, plus file transcription for Linux and macOS.'
         date = escape((r.get('published_at') or '')[:10])
         cards.append(f'<article><h3><a href="{BASE}/tag/{tag}">Syllaba {v} ↗</a> <small>{date}</small></h3>'
-                     f'<p>{summary}</p><div class="downloads">{links}</div>'
-                     f'<a href="{BASE}/tag/{tag}">Все изменения и исходники ↗</a></article>')
+                     f'<p data-en="{english}">{summary}</p><div class="downloads">{links}</div>'
+                     f'<a data-en="Release notes and source ↗" href="{BASE}/tag/{tag}">Все изменения и исходники ↗</a></article>')
     return stable[0]['tag_name'][1:], ''.join(cards)
