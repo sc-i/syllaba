@@ -6,17 +6,36 @@ from release import REPO, semver
 BASE = f'https://github.com/{REPO}/releases'
 
 
-def render(items):
+def stable_releases(items):
     stable = [r for r in items if not r['draft'] and not r['prerelease']
               and re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+', r['tag_name'])]
     stable.sort(key=lambda r: semver(r['tag_name'][1:]), reverse=True)
+    return stable
+
+
+def downloadable(release):
+    files = {a['name'] for a in release['assets'] if a['state'] == 'uploaded'}
+    return files if 'SHA256SUMS' in files else set()
+
+
+def latest_download(items, pattern):
+    for release in stable_releases(items):
+        version = release['tag_name'][1:]
+        asset = pattern.format(version)
+        if asset in downloadable(release):
+            return version, f'{BASE}/download/v{version}/{asset}'
+    return '', '#releases'
+
+
+def render(items):
+    stable = stable_releases(items)
     if not stable:
-        return '', f'<a href="{BASE}">Релизы на GitHub ↗</a>'
+        return '', f'<a data-en="Releases on GitHub ↗" href="{BASE}">Релизы на GitHub ↗</a>'
     cards = []
     for r in stable:
         tag = r['tag_name']
         v = tag[1:]
-        present = {a['name'] for a in r['assets'] if a['state'] == 'uploaded'}
+        present = downloadable(r)
         files = [(f'Syllaba-{v}.apk', 'Android · APK'),
                  (f'syllaba-{v}-linux-x86_64.tar.gz', 'Linux · x86-64'),
                  (f'syllaba-{v}-macos-arm64.tar.gz', 'macOS · Apple Silicon'),
@@ -27,8 +46,11 @@ def render(items):
         summary = escape(text.split('\n\n', 1)[0].strip()[:450])
         english = 'See the release notes on GitHub.'
         if v == '0.11.0':
-            summary = 'Первый выпуск: голосовая клавиатура и редактор для Android, расшифровка файлов для Linux и macOS.'
-            english = 'First release: Android voice keyboard and editor, plus file transcription for Linux and macOS.'
+            summary = 'Голосовая клавиатура и редактор для Android, расшифровка файлов для Linux и macOS. APK подписан тестовым сертификатом Android Debug.'
+            english = 'Android voice keyboard and editor, plus file transcription for Linux and macOS. The APK uses an Android Debug test certificate.'
+        elif v == '0.12.0':
+            summary = 'На Android можно попробовать диктовку без микрофона и заменить слово голосом перед вставкой. APK подписан тестовым сертификатом Android Debug.'
+            english = 'Try a sample without microphone access and replace a word by voice before inserting a message on Android. The APK uses an Android Debug test certificate.'
         date = escape((r.get('published_at') or '')[:10])
         cards.append(f'<article><h3><a href="{BASE}/tag/{tag}">Syllaba {v} ↗</a> <small>{date}</small></h3>'
                      f'<p data-en="{english}">{summary}</p><div class="downloads">{links}</div>'

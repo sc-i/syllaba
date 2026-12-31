@@ -15,6 +15,7 @@ import android.text.style.CharacterStyle;
 import android.text.style.ForegroundColorSpan;
 import android.text.style.UnderlineSpan;
 import android.view.animation.DecelerateInterpolator;
+import android.view.ViewTreeObserver;
 import android.widget.TextView;
 import java.util.Locale;
 
@@ -32,14 +33,39 @@ public class LiveTranscriptView extends TextView {
     private final TailUnderline underline = new TailUnderline();
     private ForegroundColorSpan tailColor;
 
-    private boolean scrollPending, followEnd;
+    private boolean scrollPending, followEnd, caretPending;
     private int scrollAnchor;
-    private final Runnable restoreScroll = () -> {
-        scrollPending = false;
-        if (getScrollY() != scrollAnchor) return;
+    // A normal post can run before the first measurement or after a stale
+    // layout. Settle once per frame, after wrapping for the actual width.
+    private final ViewTreeObserver.OnPreDrawListener restoreScroll = () -> {
+        boolean caret = caretPending;
+        cancelScroll();
+        if (getScrollY() != scrollAnchor) return true; // manual scroll wins
+        if (caret && revealCaret()) return true;
         int bottom = maxScroll();
         scrollTo(0, followEnd ? bottom : Math.min(scrollAnchor, bottom));
+        return true;
     };
+
+    private void scheduleScroll(int anchor) {
+        scrollAnchor = anchor;
+        if (scrollPending) return;
+        scrollPending = true;
+        getViewTreeObserver().addOnPreDrawListener(restoreScroll);
+    }
+
+    protected final void requestCaretReveal() {
+        caretPending = true;
+        scheduleScroll(getScrollY());
+        invalidate();
+    }
+
+    protected boolean revealCaret() { return false; }
+
+    private void cancelScroll() {
+        if (scrollPending) getViewTreeObserver().removeOnPreDrawListener(restoreScroll);
+        scrollPending = caretPending = false;
+    }
 
     public LiveTranscriptView(Context context) {
         super(context);
@@ -150,8 +176,7 @@ public class LiveTranscriptView extends TextView {
         }
         previous = next;
         if (animate) reveal.start();
-        scrollAnchor = oldScroll;
-        if (!scrollPending) scrollPending = post(restoreScroll);
+        scheduleScroll(oldScroll);
     }
 
     private void replaceChange(Editable display,String next) {
@@ -173,8 +198,7 @@ public class LiveTranscriptView extends TextView {
     }
 
     public void resetScroll() {
-        removeCallbacks(restoreScroll);
-        scrollPending = false;
+        cancelScroll();
         scrollTo(0, 0);
     }
 
@@ -192,8 +216,7 @@ public class LiveTranscriptView extends TextView {
     @Override protected void onDetachedFromWindow() {
         reveal.cancel();
         fade.alpha = 1f;
-        removeCallbacks(restoreScroll);
-        scrollPending = false;
+        cancelScroll();
         super.onDetachedFromWindow();
     }
 

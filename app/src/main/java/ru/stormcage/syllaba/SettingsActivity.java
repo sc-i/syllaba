@@ -8,11 +8,9 @@ import android.os.*;
 import android.provider.Settings;
 import android.text.*;
 import android.widget.*;
+import android.view.View;
 
-public final class SettingsActivity extends Page {
-    private static final String[] STOPS = {
-        "Вручную", "Через 1,5 секунды тишины", "Через 3 секунды тишины", "Через 6 секунд тишины","Через 10 секунд тишины","Через 30 секунд тишины"};
-    private static final int[] MS = {0, 1500, 3000, 6000, 10000, 30000};
+public final class SettingsActivity extends DictationSettingsPage {
     @Override
     protected void onResume() {
         super.onResume();
@@ -30,32 +28,54 @@ public final class SettingsActivity extends Page {
         return "Syllaba";
     }
     private void draw() {
-        body.removeAllViews();
-        toolbar("Настройки", true);
-        LinearLayout speech = card("Распознавание");
-        link(speech, "Языки и модели", Prefs.title(Prefs.language(this)), () -> chooseLanguage(this::draw));
+        rebuild(this::populate);
+    }
+    private void populate() {
+        String section = getIntent().getStringExtra("section");
+        if ("keyboard".equals(section)) { keyboardOptions(); return; }
+        if ("words".equals(section)) { writingOptions(); return; }
+        if ("more".equals(section)) { advancedOptions(); return; }
+        heading("Настройки");
+        LinearLayout speech = column();
+        add(body, speech, WRAP, 12);
+        link(speech, "Язык диктовки", Prefs.title(Prefs.language(this)), () -> chooseLanguage(this::draw));
         divider(speech);
-        link(speech,"Модели для задач",ModelTasksActivity.summary(this),
-            () -> open(new Intent(this,ModelTasksActivity.class)));
+        toggle(speech, "Проверять перед вставкой", reviewHint(Prefs.option(this,"review",false)), "review", false);
         divider(speech);
-        int target = Prefs.silence(this), idx = 0;
-        for (int i = 1; i < MS.length; i++)
-            if (MS[i] == target)
-                idx = i;
-        int current = idx;
-        link(speech, "Завершение записи", STOPS[idx],
-            ()
-                -> new AlertDialog.Builder(this)
-                       .setTitle("Остановка записи")
-                       .setSingleChoiceItems(STOPS, current,
-                           (dlg, i) -> {
-                               Prefs.get(this).edit().putInt("silence", MS[i]).apply();
-                               dlg.dismiss();
-                               draw();
-                           })
-                       .setNegativeButton("Отмена", null)
-                       .show());
-        divider(speech);
+        stopChoice(speech,this::draw);
+        LinearLayout groups = card(null);
+        link(groups, "Быстрая настройка", "Режим вставки, микрофон и клавиатура",
+            () -> open(new Intent(this,QuickStartActivity.class)));
+        divider(groups);
+        link(groups, "Клавиатура", enabled() ? "Ввод, жесты и переключение" : "Подключить для диктовки в других приложениях", () -> section("keyboard"));
+        divider(groups);
+        link(groups, "Слова и команды", "Имена, замены и голосовые команды", () -> section("words"));
+        divider(groups);
+        link(groups, "Оформление", Appearance.summary(this), () -> open(new Intent(this, AppearanceActivity.class)));
+        divider(groups);
+        link(groups, "Приватность и приложения", "История, записи и исключения", () -> open(new Intent(this, PrivacyActivity.class)));
+        divider(groups);
+        link(groups, "Дополнительно", "Звук, модели и особые правила ввода", () -> section("more"));
+    }
+    private void heading(String title) {
+        LinearLayout bar = row();
+        View back=glyph("back", "Назад", ink, panelColor, this::finish);
+        back.setTag("settings/back");
+        bar.addView(back, d(48), d(48));
+        spacer(bar, 14);
+        TextView name = txt(title, 24, ink, true);
+        name.setLetterSpacing(-.02f);
+        if (Build.VERSION.SDK_INT >= 28) name.setAccessibilityHeading(true);
+        grow(bar, name, WRAP);
+        bar.setMinimumHeight(d(56));
+        add(body, bar, WRAP, 0);
+    }
+    private void section(String name) {
+        open(new Intent(this, SettingsActivity.class).putExtra("section", name));
+    }
+    private void writingOptions() {
+        heading("Слова и команды");
+        LinearLayout speech = card(null);
         link(speech, "Свой словарь",
             Prefs.vocabulary(this).isEmpty() ? "Имена, термины и названия" : "Используется в обоих проходах",
             () -> open(new Intent(this,ReplacementsActivity.class).putExtra(ReplacementsActivity.EXTRA_TERMS,true)));
@@ -65,19 +85,18 @@ public final class SettingsActivity extends Page {
         divider(speech);
         link(speech,"Голосовые команды",VoiceOptionsActivity.summary(this),
             () -> open(new Intent(this,VoiceOptionsActivity.class)));
-        LinearLayout keyboard = card("Клавиатура");
-        link(keyboard, "Проверка ввода", InputGuide.summary(this),
-            () -> open(new Intent(this,InputGuide.class)));
-        divider(keyboard);
-        link(keyboard, "Как работает диктовка", "Посмотреть пример без микрофона",
-            () -> startActivity(new Intent(this, PreviewActivity.class)));
+    }
+    private void keyboardOptions() {
+        heading("Клавиатура");
+        connection();
+        LinearLayout keyboard = card("Во время диктовки");
+        link(keyboard,"Панель и жесты","Размер, движение, звуки и клавиши",()->open(new Intent(this,PanelSettingsActivity.class)));
         divider(keyboard);
         toggle(keyboard, "Запись при выборе", "Включать микрофон при переходе с другой клавиатуры на Syllaba",
             "autoStart", false);
         divider(keyboard);
-        toggle(keyboard, "Черновик в поле ввода", "Показывать промежуточный текст в поле, когда он включён в разделе «Запись» и не требуется подтверждение", "live", true);
-        divider(keyboard);
-        toggle(keyboard, "Подтверждать вставку", "Текст останется на панели до галочки или Enter", "review", false);
+        DraftDisplay display=Prefs.draftDisplay(this);
+        link(keyboard,"Когда показывать текст",display.label,()->chooseDraftDisplay(display));
         divider(keyboard);
         toggle(
             keyboard, "Вернуться к раскладке", "После вставки открыть выбранную клавиатуру", "back", false);
@@ -98,7 +117,11 @@ public final class SettingsActivity extends Page {
             entry(keyboard,"Физическая клавиатура",
                 "Enter завершает запись, Esc отменяет. В режиме проверки выделите слово двойным касанием или удерживайте Shift со стрелками. Ctrl + A выделит весь черновик. Shift + Enter добавит строку, Enter вставит текст. Tab и стрелки выбирают кнопки. В списке языков работают стрелки, Enter и Esc.",null,null);
         }
-        LinearLayout setup = card("Подключение");
+    }
+    private void connection() {
+        LinearLayout setup = card(null);
+        link(setup, "Проверить подключение", InputGuide.summary(this), () -> open(new Intent(this,InputGuide.class)));
+        divider(setup);
         if (!permission()) {
             link(setup, "Разрешить микрофон", "Доступ нужен для записи", this::microphone);
             divider(setup);
@@ -114,18 +137,16 @@ public final class SettingsActivity extends Page {
         link(setup, "Samsung и One UI", oneUiReady(this)
             ? "Автозапуск и возврат через 3 секунды тишины"
             : "Настроить быстрый переход с клавиатуры Samsung", () -> samsung(this));
-        divider(setup);
-        link(setup, "Служба распознавания", serviceStatus(this),
-            () -> open(new Intent(Settings.ACTION_VOICE_INPUT_SETTINGS)));
-        LinearLayout privacy = card("На устройстве");
-        link(privacy,"Оформление",Appearance.summary(this),()->open(new Intent(this,AppearanceActivity.class)));
-        divider(privacy);
-        link(privacy,"Панель и жесты","Размер, движение, звуки, вибрация и клавиши",()->open(new Intent(this,PanelSettingsActivity.class)));
-        divider(privacy);
-        link(privacy,"Запись и производительность","Паузы, музыка и видео, тихая речь, проверка и память",()->open(new Intent(this,RecordingSettingsActivity.class)));
-        divider(privacy);
-        link(privacy,"Приватность и приложения","Исключения, персонализация, хранение и экспорт",()->open(new Intent(this,PrivacyActivity.class)));
-        divider(privacy);
+    }
+    private void advancedOptions() {
+        heading("Дополнительно");
+        LinearLayout models = card("Распознавание");
+        link(models, "Модели для задач", ModelTasksActivity.summary(this), () -> open(new Intent(this, ModelTasksActivity.class)));
+        divider(models);
+        link(models, "Запись и производительность", "Паузы, тихая речь, проверка и память", () -> open(new Intent(this,RecordingSettingsActivity.class)));
+        divider(models);
+        link(models, "Служба распознавания", serviceStatus(this), () -> open(new Intent(Settings.ACTION_VOICE_INPUT_SETTINGS)));
+        LinearLayout privacy = card("Правила ввода");
         toggle(privacy,"Только текстовые поля","Запретить диктовку телефонных номеров, дат и чисел","textOnly",false);
         divider(privacy);
         toggle(privacy,"Не диктовать адреса почты","Запретить запись в полях адреса электронной почты","blockEmail",false);
@@ -143,20 +164,6 @@ public final class SettingsActivity extends Page {
             14, sub, false);
         t.setPadding(0, d(12), 0, d(12));
         add(privacy, t, WRAP, 0);
-    }
-    private void toggle(LinearLayout list, String title, String desc, String key, boolean fallback) {
-        Switch sw = new Switch(this);
-        sw.setContentDescription(title);
-        sw.setChecked(Prefs.option(this, key, fallback));
-        sw.setOnCheckedChangeListener((v, on) -> {
-            Prefs.get(this).edit().putBoolean(key, on).apply();
-            if ("autoStart".equals(key))
-                ((ImeSelection) getApplication()).discard();
-        });
-        entry(list, title, desc, sw, sw::toggle);
-    }
-    private void link(LinearLayout list, String title, String desc, Runnable action) {
-        entry(list, title, desc, new Glyph(this, "chevron", sub), action);
     }
     private void dictionary() {
         EditText input = new EditText(this);
@@ -201,6 +208,22 @@ public final class SettingsActivity extends Page {
         }
         return "Выбранная клавиатура выключена · используется предыдущая";
     }
+    private void chooseDraftDisplay(DraftDisplay current) {
+        DraftDisplay[] modes=DraftDisplay.values();
+        String[] labels=new String[modes.length];
+        for(int i=0;i<labels.length;i++) labels[i]=modes[i].label;
+        new AlertDialog.Builder(this).setTitle("Когда показывать текст")
+            .setSingleChoiceItems(labels,current.ordinal(),(dialog,index)->{
+                DraftDisplay selected=modes[index];
+                Prefs.get(this).edit().putBoolean("live",selected.composes())
+                    .putBoolean("stablePreview",selected==DraftDisplay.STABLE)
+                    .putBoolean("deferPreview",selected==DraftDisplay.AFTER).apply();
+                dialog.dismiss();
+                draw();
+            })
+            .setNegativeButton("Отмена",null).show();
+    }
+
     private void chooseReturn() {
         java.util.List<android.view.inputmethod.InputMethodInfo> available = ImeSelection.returnKeyboards(this);
         CharSequence[] names = new CharSequence[available.size()+1];

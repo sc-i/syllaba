@@ -20,6 +20,16 @@ def compare(unsigned, signed):
             require(source.read(name) == result.read(name), 'Payload mismatch: ' + name)
 
 
+# Keep updates installable over the first public build. Changing the signing
+# identity requires an explicit migration plan, even when the new APK verifies.
+UPDATE_CERT_SHA256 = "c9e639f461f58c03f21c14ae641cd17348795aa5d5a45530a3508f69db229105"
+
+
+def check_update_certificate(fingerprint):
+    require(fingerprint.replace(':', '').lower() == UPDATE_CERT_SHA256,
+            "The signer must match the published Android update channel")
+
+
 def check_signer(report, fingerprint):
     valid = re.findall(r'^Signer #[0-9]+ certificate SHA-256 digest: ([0-9a-fA-F]{64})$', report, re.M)
     expect = fingerprint.replace(':', '').lower()
@@ -63,6 +73,8 @@ def main():
     subprocess.run([bt/'zipalign', '-P', '16', '-c', '4', a.signed], check=True)
     report = subprocess.check_output([bt/'apksigner', 'verify', '--verbose', '--print-certs', a.signed], text=True)
     check_signer(report, a.cert_sha256)
+    if a.publish:
+        check_update_certificate(a.cert_sha256)
     info = subprocess.check_output([bt/'aapt2','dump','badging',a.signed], text=True)
     require(f"package: name='ru.stormcage.syllaba' versionCode='{code}' versionName='{version}'" in info,
             'Wrong app or version')

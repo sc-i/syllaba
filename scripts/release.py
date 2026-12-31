@@ -202,15 +202,13 @@ def publish():
         if re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
             require(semver(tag[1:]) <= semver(version), "A newer version already exists")
     files = prepare(Path("dist"), version, commit)
-    notes = ("Исходники и архивы командной строки для Linux x86-64 и macOS arm64. "
-             "Нужны Python 3.10+ и glibc 2.39 на Linux или macOS 15 на Apple Silicon. Контрольные суммы в SHA256SUMS.\n\n"
-             "android-input.json содержит данные для проверки внешней подписи. "
-             "Только подписанный APK пригоден для установки.\n\n"
-             f"[Инструкция и лицензии](https://github.com/{REPO}/tree/v{version}#readme)")
+    release_notes = Path('releases') / f'{version}.md'
+    notes = (release_notes.read_text(encoding='utf-8').strip() if release_notes.is_file() else
+             f'[Setup, downloads and licenses](https://github.com/{REPO}/tree/v{version}#readme)')
     base = env.get("BASE_SHA") or git("rev-parse", "HEAD^1")
     changes = git("diff", "--shortstat", base, commit)
     reconcile(api, version, commit, files[:-1], notes + "\n\n" + changes + "\n"
-              + f"[Изменения](https://github.com/{REPO}/compare/{base}...{commit})", draft_only=True)
+              + f"[Changes](https://github.com/{REPO}/compare/{base}...{commit})", draft_only=True)
 
 
 if __name__ == "__main__":

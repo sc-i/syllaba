@@ -40,7 +40,7 @@ final class Engine {
     private static final ExecutorService ASR =
         Executors.newSingleThreadExecutor(r -> new Thread(r, "Syllaba-ASR"));
     private static final AtomicReference<Engine> OWNER = new AtomicReference<>();
-    private static final int RATE = 16000, FRAME = 1280, LIMIT = RATE * 300;
+    private static final int RATE = 16000, FRAME = 1280, LIMIT = RATE * CaptureClock.LIMIT_SECONDS;
     static String progressLabel(long decoded, long total) {
         long seconds = (total + RATE - 1) / RATE;
         if (seconds < 5) return "Проверяю запись…";
@@ -117,8 +117,7 @@ final class Engine {
     private volatile Exception captureFailure;
     private volatile long pausedAtMs;
     private Languages.Pack selectedPack;
-    private int refinementBeam;
-    private boolean quietSpeech;
+    private volatile FinalPass finalPass;
     private final int focusMode;
     // AudioManager can notify from another thread, including inside requestAudioFocus.
     private final AtomicBoolean focusInterrupted=new AtomicBoolean();
@@ -127,7 +126,7 @@ final class Engine {
     private long handle;
     private int count, captured;
     private String detected = "";
-    private final boolean personal, local;
+    private final boolean personal, local, useHints;
     private Recording recording;
     private boolean replay, fileOnly;
     private volatile boolean limited;
@@ -161,14 +160,17 @@ final class Engine {
         this(context,language,silenceMs,fd,listener,false);
     }
     Engine(Context context, String language, int silenceMs, ParcelFileDescriptor fd, Listener listener, boolean personal) {
-        this.personal=personal;
-        local=(listener instanceof VoiceIme || (listener instanceof MainActivity && !(listener instanceof RecognizeActivity)) || personal);
+        // A word correction may use the same local lexicon as the draft. It
+        // must never replace the original recording in audio history.
+        useHints=personal;
+        this.personal=personal && !(listener instanceof ReviewRetake);
+        local=(listener instanceof VoiceIme || listener instanceof ReviewRetake
+            || (listener instanceof MainActivity && !(listener instanceof RecognizeActivity)) || personal);
         firstMs=RecordingLimits.first(context);
         tailMs=RecordingLimits.tail(context);
         drafts=RecordingLimits.drafts(context,local);
         selectedPack=ModelRoute.forListener(context,language,listener);
-        refinementBeam=RecordingLimits.beam(context,selectedPack);
-        quietSpeech=local && RecordingLimits.quiet(context);
+        finalPass=new FinalPass(RecordingLimits.beam(context,selectedPack),local && RecordingLimits.quiet(context));
         focusMode=local && fd==null ? RecordingLimits.focus(context) : RecordingFocus.KEEP;
         if(local) recording=new Recording();
         // Keep the service's attribution context, but never pin an Activity during decoding.
@@ -220,13 +222,21 @@ final class Engine {
         return true;
     }
     String refinementLanguage() { return forcedLanguage; }
+    FinalPass pausedOptions() {
+        return paused && listener instanceof VoiceIme && local && !replay && fd==null
+            && !stopping() && !cancelled && !ended && activePack!=null ? finalPass : null;
+    }
+    boolean changeOptions(FinalPass expected,FinalPass selected) {
+        if(expected==null || selected==null || pausedOptions()!=expected || segmentRequest!=0) return false;
+        finalPass=selected;
+        return true;
+    }
     // Never open a new input for a retry. Ownership of the sealed samples moves to the new engine.
     Engine retry(Listener l) {
         if(!retryable())return null;
         Engine e=new Engine(context,language,0,null,l,personal);
         e.selectedPack=activePack!=null?activePack:selectedPack;
-        e.refinementBeam=refinementBeam;
-        e.quietSpeech=quietSpeech;
+        e.finalPass=finalPass;
         e.recording=recording;recording=null;
         e.appPackage=appPackage;
         e.replay=true;e.forcedLanguage=forcedLanguage;e.hints=hints;
@@ -241,11 +251,10 @@ final class Engine {
             throw new IllegalArgumentException("Expected a complete local recording and a single installed language");
         Engine result=new Engine(c.getApplicationContext(),code,0,null,listener);
         result.selectedPack=pack;
-        result.refinementBeam=RecordingLimits.beam(c,pack);
+        result.finalPass=new FinalPass(RecordingLimits.beam(c,pack),quiet);
         result.recording=pcm;
         result.replay=true;
         result.fileOnly=true;
-        result.quietSpeech=quiet;
         return result;
     }
     void forget() { recording=null; }
@@ -257,11 +266,11 @@ final class Engine {
     }
     // The settings refer to the current recording. A change to global preferences
     // while paused must not change its decoder or a retry on the same samples.
-    private float configureRefinement(long session) {
+    private float configureRefinement(long session,FinalPass options) {
         String correction=forcedLanguage;
         if(correction!=null) Native.refineLanguage(session,correction);
-        if(refinementBeam!=RecordingLimits.STANDARD_BEAM) Native.refineBeam(session,refinementBeam);
-        return quietSpeech ? Native.refineQuiet(session,true) : 1f;
+        if(options.width!=RecordingLimits.STANDARD_BEAM) Native.refineBeam(session,options.width);
+        return options.quiet ? Native.refineQuiet(session,true) : 1f;
     }
     private void runSegment(){
         if(segmentRequest!=1 || !paused || stopping() || cancelled) return;
@@ -277,7 +286,7 @@ final class Engine {
                 Native.push(temp,f,f.length);
             }
             Native.finish(temp);
-            configureRefinement(temp);
+            configureRefinement(temp,finalPass);
             String next=new Transcript().refined(Native.refineUntil(temp,null,
                 () -> !paused || stopping() || cancelled || segmentRequest!=2));
             if(Native.refinedSamples(temp)==pcm.size()) result=next;
@@ -343,7 +352,7 @@ final class Engine {
             }
             load(context,pack);
             if(cancelled)return;
-            if(hints==null)hints=personal?Lexicon.hints(context):"";
+            if(hints==null)hints=useHints?Lexicon.hints(context):"";
             handle=fileOnly ? Native.beginFile(model,language,hints)
                 : Native.begin(model,Prefs.nativeLanguage(language),hints);
             activePack=pack;
@@ -395,10 +404,11 @@ final class Engine {
                 flushText();
                 if (cancelled) return;
                 if (!transcript.text.trim().isEmpty()) fallback = transcript.text.trim();
-                float gain=configureRefinement(handle);
+                FinalPass options=finalPass;
+                float gain=configureRefinement(handle,options);
                 post(l -> {
-                    l.refinementStarted(refinementBeam);
-                    if(quietSpeech) l.quietGain(gain);
+                    l.refinementStarted(options.width);
+                    if(options.quiet) l.quietGain(gain);
                 });
                 final int total = count;
                 full = transcript.refined(Native.refineUntil(handle, samples -> {

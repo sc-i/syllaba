@@ -100,12 +100,37 @@ final class PassDiff {
         return null;
     }
 
+    static final class Change {
+        final int start,end,number,total;
+        Change(int start,int end,int number,int total) {
+            this.start=start;
+            this.end=end;
+            this.number=number;
+            this.total=total;
+        }
+    }
+
     /** A run of Shift+arrow events queries the same alignments. Keep just
      * the ranges for this selection gesture, never the alignment matrix. */
     static final class Alternatives {
         private final String draft;
         private final List<String> texts=new ArrayList<>();
         private final List<int[][]> ranges=new ArrayList<>();
+        private static final class Candidate {
+            final int start,end;
+            final boolean usable,edited;
+
+            Candidate(int[] hunk,boolean usable,boolean edited) {
+                this.start=hunk[0];
+                this.end=hunk[1];
+                this.usable=usable;
+                this.edited=edited;
+            }
+        }
+
+        private final List<Candidate> stops=new ArrayList<>();
+        private boolean indexed;
+        private String protectedSource;
 
         Alternatives(String draft,String... variants) {
             this.draft=draft;
@@ -127,6 +152,68 @@ final class PassDiff {
                 }
             }
             return parts.toArray(new String[0]);
+        }
+
+        // A jump selects a fragment, never a replacement. A user's own edit is
+        // not an ASR disagreement. After editing, exclude anything changed
+        // relative to the rendered version, including overlapping alternatives.
+        private void index(String original) {
+            if(indexed && java.util.Objects.equals(protectedSource,original)) return;
+            indexed=true;
+            protectedSource=original;
+            stops.clear();
+            int protectedIndex=-1;
+            if(original!=null && !draft.equals(original)) {
+                protectedIndex=texts.indexOf(original);
+                // Missing alignment can mean the text exceeded the work limit.
+                if(protectedIndex<0 || ranges.get(protectedIndex).length==0) return;
+            }
+            ArrayList<Candidate> all=new ArrayList<>();
+            java.text.BreakIterator chars=java.text.BreakIterator.getCharacterInstance();
+            chars.setText(draft);
+            for(int i=0;i<ranges.size();i++) {
+                for(int[] h:ranges.get(i)) {
+                    // A deleted word can leave a zero-width boundary inside
+                    // a longer substitution. Keep that boundary as a veto.
+                    if(h[0]==h[1] && i!=protectedIndex) continue;
+                    boolean usable=i!=protectedIndex && eligible(draft,h[0],h[1])
+                        && h[3]>h[2] && h[3]-h[2]<=64 && singleLine(texts.get(i),h[2],h[3])
+                        && chars.isBoundary(h[0]) && chars.isBoundary(h[1]);
+                    all.add(new Candidate(h,usable,i==protectedIndex));
+                }
+            }
+            all.sort((a,b)->a.start!=b.start?Integer.compare(a.start,b.start):Integer.compare(a.end,b.end));
+            for(int i=0;i<all.size();) {
+                Candidate first=all.get(i++);
+                int last=first.end;
+                boolean valid=first.usable, blocked=first.edited;
+                while(i<all.size() && all.get(i).start<last) {
+                    Candidate next=all.get(i++);
+                    // Coalesce identical spans. Different, intersecting spans
+                    // do not have a single safe selection to navigate to.
+                    blocked|=next.edited || next.start!=first.start || next.end!=first.end;
+                    valid|=next.usable;
+                    last=Math.max(last,next.end);
+                }
+                if(valid && !blocked) stops.add(first);
+            }
+        }
+
+        Change adjacent(int anchor,int cursor,boolean backwards,String original) {
+            int left=Math.min(anchor,cursor),right=Math.max(anchor,cursor);
+            if(left<0 || right>draft.length() || ranges.isEmpty()) return null;
+            index(original);
+            int count=stops.size(), wrap=-1;
+            for(int k=0;k<count;k++) {
+                int i=backwards?count-1-k:k;
+                Candidate h=stops.get(i);
+                if(left<right && h.start<right && h.end>left) continue;
+                if(wrap<0) wrap=i;
+                if(backwards?h.start<left:h.end>right) return new Change(h.start,h.end,i+1,count);
+            }
+            if(wrap<0) return null;
+            Candidate h=stops.get(wrap);
+            return new Change(h.start,h.end,wrap+1,count);
         }
     }
 

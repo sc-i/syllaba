@@ -142,7 +142,7 @@ public final class InputGuide extends Page {
         row(calls,keyboards?"Скрыть способы переключения":"Кнопка микрофона и глобус","Кнопкой микрофона управляет текущая клавиатура.",()->{keyboards=!keyboards;draw();});
         if (keyboards) keyboardRoutes(calls,ime);
         timing();
-        add(body,button("Пример без микрофона",surfaceAlt(this),accentColor,()->open(new Intent(this,PreviewActivity.class))),48,16);
+
     }
     private void diagnostics(LinearLayout card,Languages.Pack pack,InputStatus.Keyboards ime) {
         row(card,"Разрешения приложения","Проверить доступ к микрофону в Android.",this::appAccess);

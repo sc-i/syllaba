@@ -15,14 +15,17 @@ import android.widget.Switch;
 import android.widget.TextView;
 
 /** Independent day and night controls. Preview either without changing the current mode. */
-public final class AppearanceActivity extends Page {
+public final class AppearanceActivity extends SettingsPage {
     @Override protected void onResume() {
         super.onResume();
         draw();
     }
 
     private void draw() {
-        body.removeAllViews();
+        rebuild(this::populate);
+    }
+
+    private void populate() {
         toolbar("Оформление", true);
         LinearLayout modes = card("Редактор и клавиатура");
         RadioGroup group = new RadioGroup(this);
@@ -38,6 +41,7 @@ public final class AppearanceActivity extends Page {
                 new int[]{accentColor,sub}));
             radio.setMinHeight(d(50));
             radio.setPaddingRelative(d(10),d(6),d(8),d(6));
+            focusRow(radio,radio,"mode/"+i);
             group.addView(radio,FULL,WRAP);
             if (i == selected) group.check(radio.getId());
         }
@@ -84,8 +88,9 @@ public final class AppearanceActivity extends Page {
             Prefs.get(this).edit().putBoolean(key,checked).apply();
             draw();
         });
-        entry(options,"Системный акцент",system.isChecked() ? "Цвет Android с поправкой на контраст" : "Синий Syllaba",
+        LinearLayout row=entry(options,"Системный акцент",system.isChecked() ? "Цвет Android с поправкой на контраст" : "Синий Syllaba",
             system, system::toggle);
+        switchRow(row,system,key);
         choice(options,name,"Фон",Appearance.key(night,"background"),Appearance.BACKGROUNDS[i],colors.background);
         choice(options,name,"Текст",Appearance.key(night,"text"),Appearance.INKS[i],colors.ink);
     }
@@ -101,12 +106,15 @@ public final class AppearanceActivity extends Page {
         trailing.addView(sample,d(24),d(24));
         spacer(trailing,8);
         trailing.addView(new Glyph(this,"chevron",sub),d(24),d(24));
-        entry(options,title,labels[selected],trailing,() ->
+        LinearLayout option=entry(options,title,labels[selected],trailing,() ->
             new AlertDialog.Builder(this).setTitle(theme + " тема · " + title)
                 .setSingleChoiceItems(labels,selected,(dialog,index) -> {
                     dialog.dismiss();
-                    Prefs.get(this).edit().putInt(key,index).apply();
+                    if (index == LinePalette.LINE) Prefs.get(this).edit().remove(key).apply();
+                    else Prefs.get(this).edit().putInt(key,index).apply();
                     draw();
                 }).setNegativeButton("Отмена",null).show());
+        option.setContentDescription(theme+" тема. "+title+". "+labels[selected]);
+        focusRow(option,option,"choice/"+key);
     }
 }

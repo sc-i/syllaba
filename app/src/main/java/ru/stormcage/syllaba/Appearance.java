@@ -6,34 +6,23 @@ import android.content.Context;
 import android.content.res.Configuration;
 import android.content.res.Resources;
 import android.content.res.TypedArray;
-import android.graphics.Color;
 import android.os.Build;
 import android.view.ContextThemeWrapper;
 import android.view.View;
 import android.view.Window;
 
 /** A snapshot of one palette. Neither the system nor the editor hosting the IME is reconfigured. */
-final class Appearance {
+final class Appearance extends LinePalette {
     static final String MODE = "appearance.mode";
     static final String[] MODES = {"Как в системе", "Светлая", "Тёмная"};
     static final String[][] BACKGROUNDS = {
-        {"Светло-серый", "Голубой", "Кремовый"},
-        {"Графитовый", "Тёмно-синий", "Чёрный"}
+        {"Светло-серый", "Голубой", "Кремовый", "Линия"},
+        {"Графитовый", "Тёмно-синий", "Чёрный", "Линия"}
     };
     static final String[][] INKS = {
-        {"Угольный", "Чернильный", "Шоколадный"},
-        {"Белый", "Ледяной", "Ванильный"}
+        {"Угольный", "Чернильный", "Шоколадный", "Линия"},
+        {"Белый", "Ледяной", "Ванильный", "Линия"}
     };
-    private static final int[][] GROUND = {
-        {0xfff2f2f6, 0xffe9f1fb, 0xfff6f1e7}, {0xff101013, 0xff0a1322, Color.BLACK}
-    };
-    private static final int[][] TEXT = {
-        {0xff19191d, 0xff143460, 0xff502e22}, {0xfff7f7fa, 0xffd2e8ff, 0xffffead3}
-    };
-
-    final boolean night;
-    final int background, surface, alternate, ink, muted, accent, onAccent, danger, warning;
-
     static String key(boolean night, String choice) {
         return (night ? "appearance.night." : "appearance.day.") + choice;
     }
@@ -41,8 +30,9 @@ final class Appearance {
         return key == null || key.startsWith("appearance.");
     }
     static int choice(Context c, String key) {
-        int value = Prefs.get(c).getInt(key, 0);
-        return value >= 0 && value <= 2 ? value : 0;
+        int fallback = MODE.equals(key) ? 0 : LINE;
+        int value = Prefs.get(c).getInt(key, fallback);
+        return value >= 0 && value <= 2 ? value : fallback;
     }
     static String summary(Context c) {
         return MODES[choice(c, MODE)] + " · Цвета редактора и клавиатуры";
@@ -68,7 +58,7 @@ final class Appearance {
         return palette(c, mode == 2 || mode == 0 && systemNight(c));
     }
     static Appearance palette(Context c, boolean night) {
-        int brand = night ? 0xff91bdff : 0xff1259c3;
+        int brand = primary(night);
         int color = Prefs.option(c, key(night,"system"), true) ? systemAccent(c, night, brand) : brand;
         return new Appearance(night, choice(c,key(night,"background")), choice(c,key(night,"text")), color);
     }
@@ -88,39 +78,7 @@ final class Appearance {
     }
 
     Appearance(boolean night, int ground, int text, int color) {
-        this.night = night;
-        int i = night ? 1 : 0;
-        background = GROUND[i][ground];
-        surface = night ? mix(background, Color.WHITE, ground == 2 ? 8 : 7) : Color.WHITE;
-        alternate = mix(surface, night ? Color.WHITE : Color.BLACK, night ? 8 : 6);
-        ink = TEXT[i][text];
-        muted = night ? 0xffb9bdc9 : 0xff595f6d;
-        danger = night ? 0xffff9998 : 0xffaf1821;
-        warning = night ? 0xffffc369 : 0xff925500;
-        accent = readable(color | 0xff000000);
-        onAccent = night ? Color.BLACK : Color.WHITE;
-    }
-
-    // Test the actual blended first frame as well as solid text. The same accent
-    // also appears on keys and on the page outside the transcript card.
-    private int readable(int color) {
-        int pole = night ? Color.WHITE : Color.BLACK;
-        for (int weight = 0; weight <= 100; weight += 2) {
-            int value = mix(color, pole, weight);
-            if (contrast(value, background) >= 4.5 && contrast(value, alternate) >= 4.5
-                    && contrast(mix(surface,value,LiveTranscriptView.REVEAL_PERCENT),surface) >= 4.6)
-                return value;
-        }
-        return pole;
-    }
-    static double contrast(int a, int b) {
-        double x = Color.luminance(a) + .05, y = Color.luminance(b) + .05;
-        return Math.max(x,y) / Math.min(x,y);
-    }
-    static int mix(int a, int b, int percent) {
-        return Color.rgb((Color.red(a)*(100-percent) + Color.red(b)*percent)/100,
-            (Color.green(a)*(100-percent) + Color.green(b)*percent)/100,
-            (Color.blue(a)*(100-percent) + Color.blue(b)*percent)/100);
+        super(night,ground,text,color,LiveTranscriptView.REVEAL_PERCENT);
     }
 
     boolean same(Appearance other) {
@@ -188,7 +146,7 @@ final class Appearance {
             }
             if (draw) {
                 int w = decor.getWidth(), h = decor.getHeight();
-                strip.setColor(GROUND[night?1:0][0]);
+                strip.setColor(defaultGround(night));
                 if (bottom > 0) strip.setBounds(0,h-bottom,w,h);
                 else if (left > 0) strip.setBounds(0,0,left,h);
                 else strip.setBounds(w-right,0,w,h);

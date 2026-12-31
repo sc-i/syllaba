@@ -1,16 +1,51 @@
 # Syllaba
 
-Надиктуйте сообщение или заметку на Android, проверьте текст и вставьте его в другое приложение. На Linux и macOS можно расшифровать аудиофайл из командной строки. Речь обрабатывается на устройстве. Для встроенных моделей не нужны сеть и аккаунт.
+Dictate a note on Android or speak directly into a message. If one word comes out wrong, select it and say it again before inserting the sentence. Syllaba recognizes speech on your device. The built-in language pack supports English, Russian and Ukrainian offline without an account.
 
-[Скачать и начать работу](https://sc-i.github.io/syllaba/) · [Языковые пакеты](https://sc-i.github.io/syllaba/#languages)
+[Get started · Русский / English](https://sc-i.github.io/syllaba/) · [Downloads and checksums](https://github.com/sc-i/syllaba/releases) · [Language packs](https://sc-i.github.io/syllaba/#languages) · [Linux and macOS](#transcribe-a-file)
 
-Для Android 8 и новее используйте только подписанный APK с проверенной контрольной суммой. После установки разрешите доступ к микрофону при первой диктовке. Для диктовки в других приложениях включите клавиатуру Syllaba в настройках Android. Если подписанного APK в релизе нет, установочного пакета для этой версии нет.
+## New in 0.12
 
-[Состав и происхождение](NOTICE.md) · [Релизы](https://github.com/sc-i/syllaba/releases)
+Set up dictation on first launch, correct a word by voice while reviewing a draft, and move the cursor by sliding along the spacebar. Android uses a lighter decoder for live text. If a short spoken turn produces no words, Syllaba retries with less trailing silence. The full recording still goes through the final pass.
 
-## Расшифровка файлов
+## Your first recording
 
-Целевые платформы — Linux x86-64 с glibc 2.39 и macOS 15 на Apple Silicon. Нужны Python 3.10+ и архив для своей системы или локальная сборка. Проверяйте архив по `SHA256SUMS` из того же релиза. Распакуйте и перейдите в каталог `syllaba`. Не меняйте взаимное расположение `desktop/syllaba.py`, `build/smoke` и `build/models`. Для WAV нужен PCM16, моно, 16 кГц, до пяти минут. Для потока s16le без заголовка добавьте `--raw`.
+1. **Install on Android 8 or later.** Find `Syllaba-0.12.0.apk` in the [release assets](https://github.com/sc-i/syllaba/releases) and compare its SHA-256 with the entry in the same release’s `SHA256SUMS`. If the signed APK is missing, wait for it. The unsigned build from CI cannot be installed.
+2. **Open Syllaba.** The app’s controls are in Russian. On a fresh install, tap **Посмотреть пример** for a sample that uses no microphone, or **Пропустить** to go straight to the editor. After an update you can open the same walkthrough under **Настройки → Быстрая настройка** (Settings → Quick setup).
+3. **Tap the microphone in the editor.** Grant microphone access if asked, then tap again. Wait for **Слушаю** (Listening) and say “Meet me by the fountain at six.” If the microphone is hidden, dismiss the on-screen keyboard.
+4. **Tap the square to stop.** Syllaba checks the whole recording again. Words and punctuation may change. Edit the result and tap **Копировать** (Copy). You can paste it into a chat without enabling Syllaba as a keyboard.
+
+**Updating from 0.11.0?** The public APKs for 0.11.0 and 0.12.0 share the same package ID and Android Debug test certificate. Install the update over the current app. If Android rejects it, keep the current installation. Uninstalling can erase local data.
+
+## Dictate into another app
+
+By default, the receiving app can see words as you speak and the keyboard normally inserts the final text automatically. To keep drafts on the keyboard until you approve them, enable **Проверять перед вставкой** (Review before inserting) in **Настройки** first.
+
+1. In Syllaba, open **Настройки → Клавиатура → Включить Syllaba** and enable Syllaba in Android’s keyboard list.
+2. Tap a text field in another app. Use Android’s keyboard picker to select **Syllaba · Голосовой ввод**. Tap the microphone, dictate a sentence and stop.
+3. In review, double-tap a word such as “six”. Tap the microphone beside the checkmark, say “seven” and stop. Cancelling the replacement keeps the original word. Tap the checkmark to insert the **whole sentence**.
+
+**Other ways to edit.** Slide along the spacebar to move the cursor. The review panel offers an accessibility action to select the word at the cursor (**Выделить слово у курсора**). With a physical keyboard, hold Shift and use the arrows to select, type to replace, press Ctrl+Z to undo and Enter to insert. On a phone you can also edit with your regular keyboard after insertion.
+
+**Samsung One UI.** If the microphone menu only lists Samsung and Google, use the system keyboard picker on the navigation bar. With a keyboard cover attached, you may need to enable **Show on-screen keyboard**. In Syllaba, **Настройки → Клавиатура → Проверить подключение** checks your setup.
+
+## Languages and pauses
+
+- **Auto starts with Russian and English.** To include Ukrainian or choose one language, open **Настройки → Язык диктовки**. Automatic detection works within one pack. Short names and words in another language can be missed. For a recurring name, add a spelling hint under **Настройки → Слова и команды → Свой словарь**.
+- **More languages** are available in the [Android catalog](app/src/main/java/ru/stormcage/syllaba/ModelCatalog.java). Download a compatible pack or import its original `.tzf.gz` file. Recognition quality varies by pack.
+- **Stop manually** with the square button, or set a silence timeout in Settings. Speak again while the line is shrinking to keep recording. After you stop, the line fills during the final check. Recordings can contain up to five minutes of active audio.
+
+## Privacy
+
+Text history and audio storage are separate opt-ins. Dictation is disabled in fields Android marks as passwords. Inserted text goes to the receiving app. Live field previews can also expose unfinished text. Copying puts text on the Android clipboard. Exports go to the location you choose, and a search app can send your confirmed query online.
+
+When you request a model download, Hugging Face receives an HTTPS request for the file. The request contains no recording or transcript. Syllaba checks the file size and SHA-256 before installation.
+
+## Transcribe a file
+
+Use Python 3.10+ and the command-line archive for Linux x86-64 (glibc 2.39+) or macOS 15+ (Apple Silicon). The macOS archive is not notarized. Check the archive against the same release’s `SHA256SUMS`, extract it and open the `syllaba` directory in a terminal. Keep `desktop/syllaba.py`, `build/smoke` and `build/models` together in their original locations.
+
+Supply a mono, 16 kHz PCM16 WAV file up to five minutes long. Add `--raw` for headerless signed 16-bit little-endian PCM. The CLI reads files and does not record your microphone.
 
 ```bash
 python3 desktop/syllaba.py --help
@@ -20,21 +55,15 @@ python3 desktop/syllaba.py --language uk --format vtt speech.wav > speech.vtt
 python3 desktop/syllaba.py --quiet-speech --json speech.wav
 ```
 
-Временные метки субтитров приблизительны. Параметр `--live` выводит фрагменты первого прохода в stderr во время чтения файла. Итоговый текст идёт в stdout. Утилита не захватывает звук с микрофона.
+Subtitle timings are approximate. With `--live`, first-pass fragments go to stderr and the final result goes to stdout. The tool removes its temporary PCM copy on normal exit. A crash can leave that file behind.
 
-## Приватность
+## Build from source
 
-История текста и хранение аудио на Android включаются отдельно. В полях, которые Android помечает как парольные, диктовка отключена. Получателем вставленного текста становится выбранное приложение. Если в клавиатуре включён показ черновика в поле, приложение может получить и промежуточный текст. Скопированный текст доступен через системный буфер обмена. При запросе веб-поиска приложение поиска может отправить фразу в сеть.
+Run commands from the repository root. The source includes TinyASR, its Cargo lockfile and all four model files. Once the toolchain is installed, the builds below work offline.
 
-Для загрузки дополнительных языковых пакетов Android использует HTTPS и проверяет размер и SHA-256. Сервер Hugging Face видит запрос пакета. Звук и текст в этот запрос не входят. Возможен импорт модели из файла. На компьютере утилита создаёт временную копию PCM, удаляет её при обычном выходе, но при аварии файл может сохраниться.
+### Linux x86-64 and macOS arm64
 
-## Сборка
-
-Исходники TinyASR с Cargo.lock и четыре модели уже входят в дерево. Внешних зависимостей Cargo нет. После установки инструментов сборка выполняется без сети. Все команды запускайте из корня исходников.
-
-### Linux x86-64 и macOS arm64
-
-Нужны Bash, Python 3.10+, C11, системные инструменты линковки, strip, gzip и Rust 1.100.0 с Cargo. Установите средства разработки своей системы. Для macOS используются Command Line Tools.
+Install Bash, Python 3.10+, a C11 compiler, system linker, strip, gzip and rustup. On macOS use Command Line Tools.
 
 ```bash
 rustup toolchain install 1.100.0 --profile minimal
@@ -45,11 +74,11 @@ python3 -B tests/decoder.py
 cargo test --locked --offline --manifest-path vendor/tinyasr/Cargo.toml --features c-api
 ```
 
-Тест декодера использует синтетическую тишину и все четыре модели. Для получения переносимого комплекта запустите `python3 scripts/pack.py linux-x86_64` или `python3 scripts/pack.py macos-arm64` на соответствующей платформе. Сборка macOS из исходников не предполагает нотариализации.
+The decoder test uses synthetic silence and all four models. Package the CLI on the matching platform with `python3 scripts/pack.py linux-x86_64` or `python3 scripts/pack.py macos-arm64`.
 
 ### Android
 
-На Linux x86-64 установите JDK 17 или 21, Rust 1.100.0, Android SDK Platform 35, Build Tools 35.0.0 и NDK r28c. Укажите каталог SDK в `ANDROID_HOME`. Утилита sdkmanager нужна только для подготовки инструментов.
+On Linux x86-64, install JDK 17 or 21, Rust 1.100.0, Android SDK Platform 35, Build Tools 35.0.0 and NDK r28c. Set `ANDROID_HOME` to your SDK directory.
 
 ```bash
 export RUSTUP_TOOLCHAIN=1.100.0
@@ -61,33 +90,30 @@ bash scripts/apk.sh
 python3 scripts/inspect_dist.py build/Syllaba-unsigned.apk
 ```
 
-Получится `build/Syllaba-unsigned.apk`. Скрипт проверяет четыре библиотеки и выравнивание на 16 КБ. Этот файл не предназначен для установки. Для подписи требуется отдельное решение о выпуске.
+The scripts check all four native libraries and 16 KiB alignment. The result is an unsigned APK.
 
-## Проверки и выпуск
+### Release checks
 
-`python3 -B -m unittest discover -s tests -p 'test_*.py'` проверяет логику выпуска и проверки подписи без обращения к сети. `python3 scripts/site.py` собирает автономную страницу в `build/pages` и проверяет ссылки для пути `/syllaba/`. Для GitHub Pages выберите источник GitHub Actions.
+Run `python3 -B -m unittest discover -s tests -p 'test_*.py'` to test release and signature verification logic offline. Run `python3 -B scripts/site.py` to build Pages in `build/pages` and check links under `/syllaba/`. The deployed page uses published stable GitHub Releases. Visitors do not need to call the GitHub API.
 
-В pull request выполняются тесты и сборки с правом чтения, без загрузки артефактов. В защищённой `main` репозитория `sc-i/syllaba` сайт развёртывается только после успешных тестов и сборок Android, Linux и macOS. Запуск вручную выполняет те же проверки. APK остаётся неподписанным артефактом CI для внешней подписи, не установочным файлом релиза.
+Pull requests run read-only checks. The release workflow checks Android, Linux and macOS builds on protected `main`. For a new release, increment `VERSION` (X.Y.Z), match Android’s `versionName` and increase `versionCode`. Add release notes in `releases/X.Y.Z.md`. CI prepares a tag, a draft release, CLI archives and a receipt for the unsigned APK. A tag can only be reused at the same commit. Published releases are left intact.
 
-Предусмотрен выпуск из защищённой main после успешных проверок. Первая версия задаёт базу. Новая версия требует роста VERSION в формате X.Y.Z, совпадения с versionName и увеличения versionCode. CI создаёт тег и черновик с архивами и квитанцией, но не публикует его до внешней проверки APK. Совпадающий тег допустим только на том же коммите. Существующий выпуск не перезаписывается. Первый APK 0.11.0 подписан тестовым сертификатом Android Debug.
+<details>
+<summary>Maintainers · Verify a signed APK and complete a draft</summary>
 
-### Внешняя проверка подписи
-
-Уполномоченный подписант отдельно сверяет SHA-256 исходного выровненного APK с квитанцией, коммит с тегом и саму квитанцию с доверенным SHA-256. Внешняя локальная подпись должна сохранить исходный файл и использовать схемы v2 и v3 без v1 и v4. Ключи остаются у подписанта. В CI нет этапа подписи.
-
-Для проверки результата используйте сборочные инструменты Android 35.0.0. Отпечаток сертификата и хеш квитанции возьмите из независимо проверенного источника.
+Match the release commit to its tag, the receipt to an independently trusted SHA-256 and the aligned unsigned APK to the hash in that receipt. Sign a separate copy locally using v2 and v3 only. Keep keys out of CI. Use Android Build Tools 35.0.0 and an independently verified certificate fingerprint.
 
 ```bash
 python3 -B scripts/verify_apk.py "$RECEIPT" Syllaba-unsigned.apk signed.apk \
   --commit "$RELEASE_COMMIT" --cert-sha256 "$CERT_SHA256" --receipt-sha256 "$RECEIPT_SHA256"
 ```
 
-Сценарий проверяет право подписи для этого комплекта, хеш входа, байты и имена записей, выравнивание на 16 КБ, обе схемы подписи, единственного подписанта, пакет и версию. В случае успеха он сохраняет APK и контрольную сумму в build/signed.
+Publishing also requires the same signing certificate as 0.11.0. The expected certificate SHA-256 is `c9e639f461f58c03f21c14ae641cd17348795aa5d5a45530a3508f69db229105`. The verifier checks signing eligibility, input hashes, entry names and contents, alignment, signature schemes, a single expected signer, package ID and version. It writes the verified APK and checksum to `build/signed`.
 
-## Публикация черновика
+Review the draft notes and preserve the commit marker. To publish, use an authenticated `gh` client in a clean checkout of the tagged commit with no previous `build/signed` directory. Add `--publish` to the verification command. The script rechecks the draft archives and receipt, uploads the verified APK and `SHA256SUMS`, publishes the release and requests a Pages refresh. To refresh after publication, run `gh workflow run check.yml --ref main`.
 
-В чистой копии коммита с тегом проверьте описание черновика и сохраните служебный комментарий с SHA. Для выпуска добавьте `--publish` к приведённой выше команде проверки в новой рабочей копии без `build/signed`. Требуется авторизованный `gh`. После проверки сценарий сверит архивы и квитанцию черновика, добавит подписанный APK и `SHA256SUMS`, опубликует выпуск и запустит проверки и обновление Pages. Если публикация уже состоялась, для повторного обновления сайта достаточно `gh workflow run check.yml --ref main`. История собирается из опубликованных стабильных GitHub Releases, без запросов из браузера.
+</details>
 
-## Лицензии
+## Credits and licenses
 
-Исходная лицензия Syllaba — [GNU GPL v3 или более поздняя](LICENSE). Условия TinyASR, атрибуция данных и лицензия Silero VAD приведены в [NOTICE.md](NOTICE.md).
+Syllaba is licensed under the [GNU GPL v3 or later](LICENSE). Distribute the corresponding source, build scripts and licenses with binary releases. See [NOTICE.md](NOTICE.md) for TinyASR and its store exception, the model licenses, YODAS v3 attribution, Silero VAD and acknowledgments.

@@ -2,6 +2,8 @@ package ru.stormcage.syllaba;
 
 import android.icu.text.BreakIterator;
 import android.view.KeyEvent;
+import static ru.stormcage.syllaba.ReviewLine.lineStart;
+import static ru.stormcage.syllaba.ReviewLine.lineEnd;
 
 /** UTF-16 offsets at grapheme boundaries in the local, editable review. */
 final class ReviewCaret {
@@ -11,9 +13,13 @@ final class ReviewCaret {
     static final class Range {
         int anchor=-1, cursor=-1;
         private int preferredColumn=-1;
+        private float pageX=Float.NaN;
 
         void reset(int position) { restore(position,position); }
-        void restore(int fixed,int moving) { anchor=fixed; cursor=moving; preferredColumn=-1; }
+        void restore(int fixed,int moving) {
+            anchor=fixed; cursor=moving; preferredColumn=-1;
+            pageX=Float.NaN;
+        }
         boolean selected() { return anchor>=0 && cursor>=0 && anchor!=cursor; }
         int start(int fallback) { return selected()?Math.min(anchor,cursor):fallback; }
         int end(int fallback) { return selected()?Math.max(anchor,cursor):fallback; }
@@ -22,6 +28,7 @@ final class ReviewCaret {
             if(!extend || anchor<0) anchor=position;
             cursor=position;
             preferredColumn=-1;
+            pageX=Float.NaN;
         }
 
         void boundary(String text,boolean end,boolean document,boolean extend) {
@@ -65,6 +72,28 @@ final class ReviewCaret {
             preferredColumn=column;
         }
 
+        boolean page(String text,android.text.Layout layout,int height,boolean down,boolean extend) {
+            if(layout==null || !text.contentEquals(layout.getText()) || cursor>text.length()) return false;
+            int pos=cursor<0 ? text.length() : cursor;
+            int current=layout.getLineForOffset(pos);
+            int target=ReviewPage.line(current,layout.getLineCount(),height,down,layout::getLineTop);
+            if(target<0) return false;
+            float x=Float.isNaN(pageX) ? layout.getPrimaryHorizontal(pos) : pageX;
+            int offset;
+            if(current==target) {
+                offset=down?text.length():0;
+            } else {
+                offset=afterEdit(text,layout.getOffsetForHorizontal(target,x));
+                // A wrap or a combined character can put the nearest caret on the next row.
+                if(layout.getLineForOffset(offset)>target) offset=cursorIndex(text,offset,offset,-1);
+                if(offset<0 || layout.getLineForOffset(offset)!=target) return false;
+            }
+            if(cursor<0) reset(pos);
+            move(offset,extend);
+            pageX=x;
+            return true;
+        }
+
         void horizontal(String text,int steps,boolean extend) {
             if(cursor<0) reset(text.length());
             int base=extend || anchor<0?cursor:anchor;
@@ -106,6 +135,21 @@ final class ReviewCaret {
         BreakIterator chars=BreakIterator.getCharacterInstance();
         chars.setText(text);
         return chars;
+    }
+
+    static int floor(String text,int offset) {
+        if(offset<=0) return 0;
+        if(offset>=text.length()) return text.length();
+        BreakIterator chars=characters(text);
+        return chars.isBoundary(offset) ? offset : Math.max(0,chars.preceding(offset));
+    }
+
+    static int graphemeCount(String text) {
+        BreakIterator chars=characters(text);
+        int count=0;
+        chars.first();
+        while(chars.next()!=BreakIterator.DONE) ++count;
+        return count;
     }
 
     /** Inserting a base character may join it to an existing combining mark. */
@@ -153,19 +197,5 @@ final class ReviewCaret {
             if(edge==BreakIterator.DONE) return limit;
         }
         return edge;
-    }
-
-    private static boolean separator(char c) {
-        return c=='\n' || c=='\r' || c=='\u0085' || c=='\u2028' || c=='\u2029';
-    }
-
-    private static int lineStart(String text,int pos) {
-        while(pos>0 && !separator(text.charAt(pos-1))) --pos;
-        return pos;
-    }
-
-    private static int lineEnd(String text,int pos) {
-        while(pos<text.length() && !separator(text.charAt(pos))) ++pos;
-        return pos;
     }
 }

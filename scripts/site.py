@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 import shutil
 import sys
-from history import render
+from history import latest_download, render
 from release import GitHub
 from urllib.parse import urlparse
 
@@ -36,25 +36,26 @@ def main():
         shutil.rmtree(OUT)
     OUT.mkdir(parents=True)
     releases = list(GitHub().pages('releases')) if sys.argv[1:] == ['--releases'] else []
-    latest, history = render(releases)
-    files = {a['name'] for r in releases if r['tag_name'] == 'v' + latest and not r['draft'] and not r['prerelease']
-             for a in r['assets'] if a['state'] == 'uploaded'}
+    _, history = render(releases)
+    latest, apk = latest_download(releases, 'Syllaba-{}.apk')
+    linux_version, linux = latest_download(releases, 'syllaba-{}-linux-x86_64.tar.gz')
+    mac_version, mac = latest_download(releases, 'syllaba-{}-macos-arm64.tar.gz')
+    debug = latest in ('0.11.0', '0.12.0')
     catalog = (ROOT / 'app/src/main/java/ru/stormcage/syllaba/ModelCatalog.java').read_text(encoding='utf-8')
     packs = re.findall(r'new Languages\.Pack\(.*?, "([^"]+)"\)', catalog)
     builtin = next(p for p in packs if p == 'en,ru,uk')
     codes = {re.split('[-_]', c)[0] for p in packs for c in p.split(',')} - set(builtin.split(','))
     if not codes or any(not re.fullmatch('[a-z]{2,3}', code) for code in codes):
         raise ValueError('Invalid language catalog')
-    links = {'__APK__': f'Syllaba-{latest}.apk', '__LINUX__': f'syllaba-{latest}-linux-x86_64.tar.gz',
-             '__MAC__': f'syllaba-{latest}-macos-arm64.tar.gz'}
+    links = {'__APK__': apk, '__LINUX__': linux, '__MAC__': mac,
+             '__LINUX_VERSION__': linux_version, '__MAC_VERSION__': mac_version}
     for name in FILES:
         data = (SITE / name).read_text(encoding='utf-8').replace('__VERSION__', version)
-        for placeholder, asset in links.items():
-            target = f'https://github.com/sc-i/syllaba/releases/download/v{latest}/{asset}' if asset in files else '#releases'
+        for placeholder, target in links.items():
             data = data.replace(placeholder, target)
         data = data.replace('__PACKS__', ','.join(sorted(codes)))
-        data = data.replace('__SIGN_RU__', '· Тестовая подпись Android Debug' if latest == '0.11.0' else '')
-        data = data.replace('__SIGN_EN__', '· Test signature (Android Debug)' if latest == '0.11.0' else '')
+        data = data.replace('__SIGN_RU__', '· Тестовая подпись Android Debug' if debug else '')
+        data = data.replace('__SIGN_EN__', '· Test signature (Android Debug)' if debug else '')
         data = data.replace('__LATEST__', ' ' + latest if latest else '').replace('__HISTORY__', history)
         (OUT / name).write_text(data, encoding='utf-8')
     parser = Links()

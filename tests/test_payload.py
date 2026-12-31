@@ -5,11 +5,16 @@ import zipfile
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'scripts'))
 import json
-from verify_apk import check_signer, compare, verify_receipt, digest
+from verify_apk import UPDATE_CERT_SHA256, check_update_certificate, check_signer, compare, verify_receipt, digest
 from inspect_dist import scan
 
 
 class Verify(unittest.TestCase):
+    def test_update_channel(self):
+        check_update_certificate(UPDATE_CERT_SHA256)
+        with self.assertRaises(ValueError):
+            check_update_certificate('a'*64)
+
     def test_cert_policy(self):
         report = 'Verified using v2 scheme (APK Signature Scheme v2): true\nVerified using v3 scheme (APK Signature Scheme v3): true\nSigner #1 certificate SHA-256 digest: ' + 'c'*64
         check_signer(report, 'c'*64)

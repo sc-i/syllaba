@@ -1,5 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="ru.stormcage.syllaba" android:versionCode="26" android:versionName="0.11.0">
+    package="ru.stormcage.syllaba" android:versionCode="36" android:versionName="0.12.0">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
     <uses-permission android:name="android.permission.INTERNET"/>
@@ -26,6 +26,7 @@
         <activity android:name=".PrivacyActivity" android:exported="false" android:windowSoftInputMode="adjustResize"/>
         <activity android:name=".PanelSettingsActivity" android:exported="false"/>
         <activity android:name=".InputGuide" android:exported="false"/>
+        <activity android:name=".QuickStartActivity" android:exported="false"/>
         <activity android:name=".VoiceOptionsActivity" android:exported="false" android:windowSoftInputMode="adjustResize"/>
         <activity android:name=".ReplacementsActivity" android:exported="false" android:windowSoftInputMode="adjustResize"/>
         <activity android:name=".PreviewActivity" android:exported="false"/>
