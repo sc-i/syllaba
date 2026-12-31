@@ -16,13 +16,17 @@ import java.util.*;
 
 public class MainActivity extends Page implements Engine.Listener {
     private LinearLayout hero, tools, setupArea;
-    private TextView compare;
+    private TextView compare, copy, sharingNotice, copyScope;
+    private View exportButton;
+    private boolean checkingDraft, requestedMic, bottomRail;
     private String lastLive="", checked="", rendered="", reference="";
     private long editorRevision;
     private TextView status, language, hint, clock, editorTitle, keyboardShortcut;
     private View pause, resume, cancel;
     private EditText editor;
     private VoiceControlView voice;
+    private SpeechProgressView progressRail;
+    private CharSequence beforeSilence;
     private Engine engine,retryEngine;
     private FinalText.Versions versions;
     private String editedBase,editedValue;
@@ -31,7 +35,37 @@ public class MainActivity extends Page implements Engine.Listener {
         return !privateDraft && Policy.forApp(this,getPackageName()).share;
     }
     private final class DraftEditor extends EditText {
+        private final Path selectedRange=new Path();
+        private final Paint selectedFill=new Paint();
         DraftEditor(){super(MainActivity.this);}
+        @Override protected void onDraw(Canvas canvas) {
+            // TextView hides its selection when focus moves to a button.
+            // The selected range still determines what Copy and Export use.
+            // Draw behind the glyphs without changing the editable or its spans.
+            Layout layout=getLayout();
+            if (!returning && !isFocused() && !isPressed() && hasSelection() && layout!=null) {
+                int a=getSelectionStart(), b=getSelectionEnd();
+                if (Math.min(a,b)>=0 && Math.max(a,b)<=layout.getText().length()) {
+                    int save=canvas.save();
+                    int left=getCompoundPaddingLeft(),top=getExtendedPaddingTop();
+                    canvas.clipRect(getScrollX()+left,getScrollY()+top,
+                        getScrollX()+getWidth()-getCompoundPaddingRight(),
+                        getScrollY()+getHeight()-getExtendedPaddingBottom());
+                    canvas.translate(left,top);
+                    layout.getSelectionPath(Math.min(a,b),Math.max(a,b),selectedRange);
+                    selectedFill.setColor(appearance.selection);
+                    canvas.drawPath(selectedRange,selectedFill);
+                    canvas.restoreToCount(save);
+                }
+            }
+            super.onDraw(canvas);
+        }
+        @Override protected void onSelectionChanged(int start,int end) {
+            super.onSelectionChanged(start,end);
+            if (!isFocused()) invalidate();
+            if (editor==this && !returning && exportButton!=null && tools.getVisibility()==View.VISIBLE)
+                labelSharing(start,end);
+        }
         @Override public boolean onTextContextMenuItem(int id){
             if (id==android.R.id.copy||id==android.R.id.cut||id==android.R.id.shareText){
                 if(!canShare())return false;
@@ -90,8 +124,28 @@ public class MainActivity extends Page implements Engine.Listener {
         int a=editor.getSelectionStart(),b=editor.getSelectionEnd();
         return a>=0 && b>=0 && a!=b?editor.getText().subSequence(Math.min(a,b),Math.max(a,b)).toString():editor.getText().toString();
     }
+    private void labelSharing(int start,int end) {
+        // Never put selected text into a button label or a tooltip.
+        boolean part=start>=0 && end>=0 && start!=end;
+        String copyName=part?"Копировать выделение":"Копировать";
+        String exportName=part?"Экспорт выделенного текста":"Экспорт текста";
+        // Keep the full spoken name and a visible scope even in a short pane.
+        int room=copy.getWidth()-copy.getCompoundPaddingLeft()-copy.getCompoundPaddingRight();
+        String caption=part && copy.getPaint().measureText(copyName)+d(4)<=room ? copyName : "Копировать";
+        if (!TextUtils.equals(copy.getText(),caption)) copy.setText(caption);
+        if (copyScope!=null) copyScope.setVisibility(part && !caption.equals(copyName)
+            && copy.getVisibility()==View.VISIBLE ? View.VISIBLE : View.GONE);
+        if (!TextUtils.equals(copy.getContentDescription(),copyName)) copy.setContentDescription(copyName);
+        if (!TextUtils.equals(exportButton.getContentDescription(),exportName))
+            exportButton.setContentDescription(exportName);
+    }
     private void cancelByUser(){
         if(returning){finish();return;}
+        if (checkingDraft) {
+            stopDraftCheck();
+            hint("Проверка отменена. Черновик сохранён.");
+            return;
+        }
         if(audioTime<30000 && lastLive.length()<80){discard();return;}
         if(engine!=null)engine.pause(true);
         new AlertDialog.Builder(this).setTitle("Отбросить запись?")
@@ -131,36 +185,48 @@ public class MainActivity extends Page implements Engine.Listener {
             lang=request.initialize();
             if(lang==null) { setResult(RecognizerIntent.RESULT_CLIENT_ERROR);finish();return; }
             request.header();
-        } else toolbar("Syllaba",false);
+        } else toolbar(getApplicationInfo().loadLabel(getPackageManager()).toString(),false);
         android.content.res.Configuration config = getResources().getConfiguration();
-        landscape = !returning && config.screenWidthDp >= 480 && config.screenHeightDp < 490
-            && config.screenWidthDp > config.screenHeightDp;
-        wide = !returning && (config.screenWidthDp >= 840 || landscape);
+        wide = !returning && DictationPresentation.split(config.screenWidthDp,config.screenHeightDp);
+        landscape = wide && config.screenHeightDp < 490;
         narrow = (wide ? (config.screenWidthDp - 60) / 2 : config.screenWidthDp)
             / Math.max(1f,config.fontScale) < 343;
         compact = returning || config.screenHeightDp < (wide ? 570 : 740);
+        bottomRail = !wide && !returning && DictationPresentation.bottomRail(config.screenHeightDp,config.fontScale);
         ScrollView scroll = (ScrollView) body.getParent();
         scroll.setFillViewport(!returning);
         LinearLayout draft = column();
         LinearLayout controls = wide ? column() : body;
         setupArea = column();
+        hero = column();
         if (wide) {
             LinearLayout panes = row();
+            // The editor grows independently. Centre gravity would shift the
+            // opposite column under a held finger as soon as actions changed.
+            panes.setGravity(Gravity.TOP | Gravity.START);
             panes.addView(draft, new LinearLayout.LayoutParams(0, WRAP, landscape ? 1f : 1.3f));
-            spacer(panes, landscape ? 12 : 22);
+            spacer(panes, 16);
             grow(panes, controls, WRAP);
             add(body, panes, WRAP, landscape ? 0 : 16);
             // The right column starts level with the editor.
         } else {
             // Keep the editor in the same hierarchy for the entire input connection.
-            add(body, setupArea, WRAP, 0);
+            if (!returning && !bottomRail) add(body, hero, WRAP, compact ? 4 : 16);
             LinearLayout.LayoutParams draftSize = lp(FULL, WRAP, compact ? 4 : 12);
             if(!returning) draftSize.weight = 1;
             body.addView(draft, draftSize);
         }
+        if (wide || returning) add(controls, hero, WRAP, landscape || returning ? 0 : 48);
+        add(controls, setupArea, WRAP, 0);
+        if (bottomRail) add(body, hero, WRAP, 8);
         LinearLayout title = row();
         editorTitle = txt("Черновик", narrow ? 17 : 20, ink, true);
         if(!returning){
+            editorTitle.setFocusable(true);
+            // TextView.setSingleLine resets the minimum measured in lines.
+            // Keep the hit area on the View even if the font is small.
+            editorTitle.setMinimumHeight(d(48));
+            editorTitle.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
             editorTitle.setOnClickListener(v->recordingOptions());
             editorTitle.setContentDescription("Варианты начала записи");
             editorTitle.setBackground(ripple(this,Color.TRANSPARENT,14));
@@ -169,13 +235,13 @@ public class MainActivity extends Page implements Engine.Listener {
         editorTitle.setEllipsize(TextUtils.TruncateAt.END);
         grow(title, editorTitle, WRAP);
         if (!returning) {
-            keyboardShortcut = button("Клавиатура", Color.TRANSPARENT, accentColor, () -> {
+            keyboardShortcut = flowButton("Клавиатура", Color.TRANSPARENT, accentColor, () -> {
                 if (enabled()) { editor.requestFocus(); picker(); }
                 else SettingsActivity.samsung(this);
             });
-            title.addView(keyboardShortcut, d(narrow ? 106 : 132), d(48));
+            keyboardShortcut.setMinHeight(d(48));
         }
-        add(draft, title, 48, 0);
+        add(draft, title, WRAP, 0);
         if (returning) {
             if(getLastNonConfigurationInstance() instanceof RequestDraft retained) {
                 prior=retained.text;
@@ -192,17 +258,17 @@ public class MainActivity extends Page implements Engine.Listener {
         body.requestFocus();
         editor = new DraftEditor();
         secureDraft(false);
-        editor.setTextSize(18);
+        editor.setTextSize(compact ? 19 : 22);
         editor.setTextColor(ink);
         editor.setHintTextColor(sub);
         editor.setText(prior);
         editor.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE
             | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
-        editor.setLineSpacing(d(3), 1f);
+        editor.setLineSpacing(d(5), 1f);
         editor.setGravity(Gravity.TOP | Gravity.START);
-        editor.setBackground(shape(panelColor, 22, this));
+        editor.setBackground(shape(panelColor, 20, this));
         editor.setPadding(d(16), d(14), d(16), d(14));
-        editor.setHint((narrow ? "Здесь появится текст" : "Здесь появится текст. Его можно поправить перед отправкой."));
+        editor.setHint("Здесь появится текст");
         editor.setSaveEnabled(false);
         editor.setContentDescription("Текст диктовки");
         editor.addTextChangedListener(new TextWatcher() {
@@ -213,17 +279,26 @@ public class MainActivity extends Page implements Engine.Listener {
             public void afterTextChanged(Editable s) {
                 editorRevision++;
                 if(!applying && editableNow())editedValue=s.toString();
-                if(!working() && retryEngine!=null && !applying){retryEngine.cancel();retryEngine=null;compare.setVisibility(View.GONE);}
+                boolean forgotRetry = !working() && retryEngine != null && !applying;
+                if (forgotRetry) {
+                    retryEngine.cancel();
+                    retryEngine=null;
+                    compare.setVisibility(View.GONE);
+                }
                 if (s.length()==0 && !working()) {
                     forgetPasses();
+                    if (!returning && !applying) phase="idle";
                     if(returning && requestNeedsReview && !applying) {
                         requestNeedsReview=false;
                         phase="idle";
                         draw();
                     }
                 }
-                if (tools != null && !working())
+                if (tools != null && !working()) {
+                    boolean changed = (tools.getVisibility() == View.VISIBLE) != (s.length() > 0);
                     tools.setVisibility(s.length() > 0 ? View.VISIBLE : View.GONE);
+                    if ((changed || forgotRetry) && !returning && !applying) refresh();
+                }
                 if (editor.hasFocus())
                     editor.post(() -> {
                         android.text.Layout layout = editor.getLayout();
@@ -239,63 +314,133 @@ public class MainActivity extends Page implements Engine.Listener {
         int editorHeight = landscape ? Math.max(76,config.screenHeightDp - 210) : wide ? Math.min(430, Math.max(168, config.screenHeightDp - 260))
                                 : compact ? 96 : 140;
         LinearLayout.LayoutParams field = lp(FULL, editorHeight, 4);
-        if (!wide && !returning) field.weight = 1;
+        if (!wide && !returning) {
+            field.weight = 1;
+            // A compact 96 dp field shows only one complete line at 200%.
+            // Give the scrollable editor three lines with the actual typeface
+            // and line spacing, including extra space above and below glyphs.
+            if (config.fontScale>1.3f) {
+                Paint.FontMetricsInt fm=editor.getPaint().getFontMetricsInt();
+                int textHeight=3*editor.getLineHeight()+fm.ascent-fm.top+fm.bottom-fm.descent;
+                field.height=Math.max(field.height,textHeight+editor.getPaddingTop()+editor.getPaddingBottom());
+            }
+        }
         draft.addView(editor, field);
+        // A keyboard user can leave a selection behind while navigating to
+        // Settings. Restore the range independently of the editor's focus.
+        if (!returning && b != null && b.containsKey("draftStart")) {
+            int start = b.getInt("draftStart",-1), end = b.getInt("draftEnd",-1);
+            if (start >= 0 && end >= 0 && start <= editor.length() && end <= editor.length()) {
+                boolean refocus=b.getBoolean("draftFocused",true);
+                if (refocus) {
+                    editor.setShowSoftInputOnFocus(false);
+                    editor.requestFocus();
+                }
+                editor.setSelection(start,end);
+                if (refocus) editor.setShowSoftInputOnFocus(true);
+            }
+        }
         tools = row();
-        TextView copy = button(returning ? request.actionTitle() : narrow ? "Копия" : "Копировать", accentColor, onAccent(this), () -> {
+        copy = flowButton(returning ? request.actionTitle() : "Копировать", accentColor, onAccent(this), () -> {
             String text = editor.getText().toString();
             if (returning) {
                 if (!working() && foreground) request.confirm(text, requestNeedsReview);
             } else {
                 if(!canShare()){hint("Копирование запрещено для этой записи");return;}
-                if (!FinalText.copy(this, selected())) return;
-                if (Build.VERSION.SDK_INT < 33)
+                if (!FinalText.copy(this, selected())) { hint("Не удалось скопировать текст"); return; }
+                hint("Скопировано");
+                if (keyboardVisible && Build.VERSION.SDK_INT < 33)
                     Toast.makeText(this, "Текст скопирован", Toast.LENGTH_SHORT).show();
             }
         });
-        if (returning) copy.setFilterTouchesWhenObscured(true);
-        grow(tools, copy, 48);
-        spacer(tools, 8);
-        if (!returning) {
-            grow(tools, button("Экспорт", surfaceAlt(this), ink, () -> {
-                if(canShare())
-                    Policy.export(this,getPackageName(),selected());
+        LinearLayout sideActions=tools;
+        if (returning) {
+            copy.setFilterTouchesWhenObscured(true);
+            grow(tools,copy,WRAP);
+        } else {
+            // At 200% the word itself can exceed the gap between the two
+            // 48 dp actions. Use the same pane weights as the editor above.
+            int room=body.getLayoutParams().width-body.getPaddingLeft()-body.getPaddingRight();
+            if (wide) room=Math.round((room-d(16))*(landscape ? .5f : 1.3f/2.3f));
+            boolean stacked=copy.getPaint().measureText("Копировать")+copy.getCompoundPaddingLeft()
+                +copy.getCompoundPaddingRight()+d(2*(48+8)+4)>room;
+            if(stacked) {
+                tools.setOrientation(LinearLayout.VERTICAL);
+                add(tools,copy,WRAP,0);
+                sideActions=row();
+            }
+            copy.addOnLayoutChangeListener((v,left,top,right,bottom,oldLeft,oldTop,oldRight,oldBottom)->{
+                if (right-left!=oldRight-oldLeft) labelSharing(editor.getSelectionStart(),editor.getSelectionEnd());
+            });
+            exportButton=glyph("export", "Экспорт текста", ink, surfaceAlt(this), () -> {
+                if(canShare()) Policy.export(this,getPackageName(),selected());
                 else hint("Экспорт запрещён для этой записи");
-            }), 48);
-            spacer(tools, 8);
+            });
+            LinearLayout.LayoutParams exportSize=new LinearLayout.LayoutParams(d(48),d(48));
+            exportSize.setMarginEnd(d(8));
+            sideActions.addView(exportButton,exportSize);
+            sharingNotice=txt("Копирование и экспорт отключены",14,sub,false);
+            sharingNotice.setMinHeight(d(48));
+            sharingNotice.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+            sharingNotice.setVisibility(View.GONE);
+            if(stacked) {
+                add(tools,sharingNotice,WRAP,0);
+                grow(sideActions,new View(this),1);
+                add(tools,sideActions,WRAP,4);
+            } else {
+                grow(tools,sharingNotice,WRAP);
+                grow(tools,copy,WRAP);
+            }
         }
-        tools.addView(glyph("close", "Очистить текст", ink, surfaceAlt(this), () ->
+        spacer(sideActions, 8);
+        sideActions.addView(glyph("close", "Очистить текст", ink, surfaceAlt(this), () ->
             new AlertDialog.Builder(this).setTitle("Очистить текст?")
                 .setNegativeButton("Отмена", null).setPositiveButton("Очистить", (a, i) -> {
                     forgetPasses(); editor.setText(""); previousText=prior="";privateSession=false;secureDraft(false);phase = "idle"; draw();
                 }).show()), d(48), d(48));
+        if (!returning) {
+            // A scroll that just reveals Copy must also reveal its scope.
+            // Hide both together during capture and for an empty draft.
+            LinearLayout actions=tools;
+            tools=column();
+            copyScope=txt("Только выделение",14,sub,false);
+            copyScope.setGravity(Gravity.CENTER);
+            copyScope.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            copyScope.setVisibility(View.GONE);
+            copyScope.setPadding(0,0,0,d(4));
+            add(tools,copyScope,WRAP,0);
+            add(tools,actions,WRAP,0);
+        }
         add(draft, tools, WRAP, 10);
-        compare = button("Сравнить распознавание", Color.TRANSPARENT, accentColor, this::reviewAction);
+        compare = flowButton("Сравнить распознавание", surfaceAlt(this), accentColor, this::reviewAction);
         compare.setContentDescription("Сравнить распознавание");
         compare.setVisibility(View.GONE);
-        if (!returning) add(draft,compare,48,2);
-        hero = column();
-        int inset = d(landscape ? 10 : 16);
-        hero.setPadding(inset, d(landscape ? 4 : 9), inset, d(landscape ? 6 : 12));
-        hero.setBackground(shape(panelColor, 26, this));
-        add(controls, hero, WRAP, landscape ? 2 : wide ? 48 : compact ? 10 : 16);
-        if (wide) add(controls, setupArea, WRAP, 0);
-        LinearLayout top = row();
-        status = txt("Диктовка", narrow ? 15 : 16, ink, true);
-        status.setSingleLine();
-        status.setEllipsize(TextUtils.TruncateAt.END);
-        grow(top, status, WRAP);
-        clock = txt("", 13, sub, true);
-        top.addView(clock);
-        spacer(top, 8);
-        language = txt("", 13, accentColor, true);
+        if (!returning) add(draft,compare,WRAP,2);
+        status = new DictationHeading();
+        status.setTextSize(compact || narrow ? 18 : 24);
+        status.setTextColor(ink);
+        status.setTypeface(status.getTypeface(),Typeface.BOLD);
+        status.setGravity(Gravity.CENTER);
+        status.setIncludeFontPadding(false);
+        status.setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE);
+        status.setLineSpacing(d(2),1f);
+        if (Build.VERSION.SDK_INT >= 28) status.setAccessibilityHeading(true);
+        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        add(hero, status, WRAP, 0);
+        clock = txt("", 14, sub, true);
+        clock.setFontFeatureSettings("tnum");
+        clock.setSingleLine(true);
+        title.addView(clock);
+        spacer(title, 8);
+        language = txt("", 14, accentColor, true);
         language.setGravity(Gravity.CENTER);
         language.setBackground(new android.graphics.drawable.InsetDrawable(
             ripple(this, surfaceAlt(this), 18), 0,d(6),0,d(6)));
-        language.setPadding(d(12),0,d(12),0);
+        int languageInset=d(narrow && config.fontScale>1.3f ? 8 : 12);
+        language.setPadding(languageInset,0,languageInset,0);
         language.setSingleLine();
         language.setEllipsize(TextUtils.TruncateAt.END);
-        language.setMaxWidth(d(narrow ? 98 : Math.min(185,config.screenWidthDp*.40f)));
+        language.setMaxWidth(d(narrow ? 116 : Math.min(185,config.screenWidthDp*.40f)));
         language.setOnClickListener(v -> {
             if (canCorrect()) chooseCorrection();
             else if (!working()) {
@@ -304,8 +449,10 @@ public class MainActivity extends Page implements Engine.Listener {
                 } else pickDictationLanguage();
             }
         });
-        top.addView(language, WRAP, d(48));
-        add(hero, top, 48, 0);
+        language.setMinWidth(d(48));
+        language.setMinHeight(d(48));
+        language.setFocusable(true);
+        title.addView(language, WRAP, WRAP);
         FrameLayout voiceArea = new FrameLayout(this);
         voice = new VoiceControlView(this);
         if (returning) voice.setFilterTouchesWhenObscured(true);
@@ -313,7 +460,13 @@ public class MainActivity extends Page implements Engine.Listener {
         voice.setFocusable(true);
         voice.setOnClickListener(v -> toggle());
         micKey = bindMic(voice);
-        voiceArea.addView(voice, new FrameLayout.LayoutParams(FULL, FULL));
+        FrameLayout.LayoutParams center = new FrameLayout.LayoutParams(FULL, FULL, Gravity.CENTER);
+        center.setMargins(d(48), 0, d(48), 0);
+        voiceArea.addView(voice, center);
+        progressRail=new SpeechProgressView(this,accentColor);
+        FrameLayout.LayoutParams progressSlot=new FrameLayout.LayoutParams(FULL,d(4),Gravity.BOTTOM);
+        progressSlot.setMargins(d(48),0,d(48),0);
+        voiceArea.addView(progressRail,progressSlot);
         cancel = glyph("close", "Отменить диктовку", ink, surfaceAlt(this), this::cancelByUser);
         FrameLayout.LayoutParams left = new FrameLayout.LayoutParams(d(48), d(48), Gravity.START | Gravity.CENTER_VERTICAL);
         voiceArea.addView(cancel, left);
@@ -328,10 +481,13 @@ public class MainActivity extends Page implements Engine.Listener {
         FrameLayout.LayoutParams rightResume = new FrameLayout.LayoutParams(d(48), d(48), Gravity.END | Gravity.CENTER_VERTICAL);
         voiceArea.addView(resume, rightResume);
         add(hero, voiceArea, landscape ? 82 : compact ? 90 : 112, 0);
-        hint = txt("Нажмите или удерживайте, пока говорите", 13, sub, false);
+        hint = txt("", 14, sub, false);
         hint.setGravity(Gravity.CENTER);
-        hint.setMinHeight(d(landscape ? 36 : 42));
-        add(hero, hint, WRAP, 0);
+        hint.setMinHeight(d(landscape ? 24 : 40));
+        // The variable-length prompt is above the key on tall screens, so its
+        // line count cannot shift the thumb target away from the bottom edge.
+        if (bottomRail) hero.addView(hint,1,lp(FULL,WRAP,0));
+        else add(hero, hint, WRAP, 0);
         micKey.onCancelHint(armed -> {
             hint.setTextColor(armed ? appearance.danger : sub);
             hint.setText(armed ? "Отпустите для отмены" : MicTouch.hint(voice));
@@ -347,6 +503,17 @@ public class MainActivity extends Page implements Engine.Listener {
             // A previous app's keyboard can still occupy the window on the
             // first Oreo layout. Hide the controls only for our own editor.
             shown = shown && editor.hasFocus();
+            if (landscape && !shown && Build.VERSION.SDK_INT>=35) {
+                // screenHeightDp now includes the system bars. Budget the
+                // title and 48 dp actions in the actual inset-free viewport,
+                // including before the first word makes those actions appear.
+                int viewport=scroll.getHeight()-scroll.getPaddingTop()-scroll.getPaddingBottom();
+                int height=Math.max(d(76),Math.min(d(editorHeight),viewport-d(194)));
+                if(viewport>0 && field.height!=height) {
+                    field.height=height;
+                    editor.requestLayout();
+                }
+            }
             if (shown != keyboardVisible) {
                 keyboardVisible = shown;
                 if (!working() && !holding) {
@@ -357,7 +524,14 @@ public class MainActivity extends Page implements Engine.Listener {
             }
         });
         readMicRequest(getIntent());
+        if (!returning && b!=null) {
+            // Only restore the hint. A grant is always checked with the OS
+            // and cannot start a main-screen recording without another tap.
+            requestedMic=b.getBoolean("micHint",false);
+            if(requestedMic && b.getBoolean("keyboardHint",false)) askMic=true;
+        }
         draw();
+        if (QuickStartActivity.firstLaunch(this,b)) open(new Intent(this,QuickStartActivity.class));
     }
     @Override
     protected void onNewIntent(Intent intent) {
@@ -375,7 +549,11 @@ public class MainActivity extends Page implements Engine.Listener {
         askMic = !returning && intent != null && intent.getBooleanExtra("askMic", false) && !permission();
         if (!askMic) return;
         ScrollView scroll = (ScrollView) body.getParent();
-        scroll.post(() -> scroll.scrollTo(0, 0));
+        scroll.post(() -> scroll.scrollTo(0, bottomRail ? body.getHeight() : 0));
+    }
+    @Override void microphone() {
+        if (!returning) requestedMic = true;
+        super.microphone();
     }
     final void afterRequestPermission() {
         if (returning && !isFinishing() && foreground && !working() && permission()) toggle();
@@ -416,6 +594,7 @@ public class MainActivity extends Page implements Engine.Listener {
         engine.start();
     }
     void prepareDictation(Engine next) {
+        checkingDraft = requestedMic = askMic = false;
         forgetPasses();
         editedBase=editedValue=null;audioTime=0;
         previousPrivate=privateDraft;
@@ -457,39 +636,72 @@ public class MainActivity extends Page implements Engine.Listener {
         }
         boolean paused = phase.equals("paused");
         boolean refining = phase.equals("refining");
+        if (!"listening".equals(phase)) beforeSilence=null;
+        if (progressRail.counting() ? !"listening".equals(phase) : !refining) progressRail.reset();
         boolean loading = phase.equals("loading");
         if (!busy) { clock.setTextColor(sub); clock.setText(""); holding = false; voice.level(0); }
-        voice.state(phase, holding);
+        if (busy) {
+            DictationPresentation ui = DictationPresentation.active(phase,holding);
+            present(ui);
+            if (returning && paused) hint.setText("Микрофон выключен");
+        } else if (returning) {
+            status.setText(requestNeedsReview ? "Проверьте текст" : "Диктовка");
+            voice.state(phase, false);
+            voice.setContentDescription("Начать диктовку");
+            hint.setText(requestNeedsReview ? "Не удалось проверить всю запись. Проверьте текст перед отправкой."
+                : phase.equals("done") ? "Готово. Текст можно отредактировать" : request.note(permission()));
+        }
         if (!refining) voice.progress(-1);
-        voice.setContentDescription(busy ? (refining ? "Проверяю текст" : loading ? "Подготовка" : "Завершить диктовку") : "Начать диктовку");
         voice.setEnabled(holding || (!refining));
         hero.setVisibility(!busy && keyboardVisible ? View.GONE : View.VISIBLE);
         language.setEnabled(!busy || canCorrect());
         if (narrow) language.setVisibility(busy && !paused ? View.GONE : View.VISIBLE);
         if (narrow) clock.setVisibility(paused ? View.GONE : View.VISIBLE);
+        boolean focusedPause = pause.isFocused() || resume.isFocused();
+        boolean focusedSide = focusedPause || cancel.isFocused();
         cancel.setVisibility(busy ? View.VISIBLE : View.INVISIBLE);
         pause.setVisibility(busy && !loading && !refining && !paused ? View.VISIBLE : View.INVISIBLE);
         resume.setVisibility(busy && !loading && !refining && paused ? View.VISIBLE : View.INVISIBLE);
-        status.setText(busy ? (refining         ? (narrow ? "Проверка" : "Уточняю текст")
-                                      : paused  ? "Пауза"
-                                      : loading ? "Подготовка"
-                                                : "Слушаю")
-                            : "Диктовка");
-        hint.setText(busy ? (refining ? "Повторное распознавание всей записи"
-                                    : paused  ? (canCorrect() ? "Можно сменить язык проверки" : "Микрофон выключен")
-                                    : loading ? "Открываю языковую модель"
-                                              : holding ? "Сдвиньте влево для отмены" : "Звук остаётся на устройстве")
-                : requestNeedsReview || phase.equals("unverified") ? "Не удалось проверить всю запись. Проверьте текст перед отправкой."
-                : phase.equals("done") ? "Готово. Текст можно отредактировать"
-                                       : "Нажмите или удерживайте, пока говорите");
+        if (focusedSide && !busy) voice.requestFocus();
+        else if (focusedPause) {
+            if (refining || loading) cancel.requestFocus();
+            else (paused ? resume : pause).requestFocus();
+        }
         boolean editable=!busy || editableNow();
         editor.setFocusableInTouchMode(editable);
         editor.setFocusable(editable);
         editor.setCursorVisible(editable);
-        if(paused && !returning)hint.setText("Микрофон выключен · можно исправить текст");
-        editor.setHint(busy ? "Говорите, и здесь появятся слова…"
-                            : (narrow ? "Здесь появится текст" : "Здесь появится текст. Его можно поправить перед отправкой."));
+        editor.setHint(busy && "listening".equals(phase) ? "Здесь появятся слова…" : "Здесь появится текст");
         refresh();
+    }
+    /** Reserve the tallest status in this window. No transcript or microphone
+     * value participates in layout, and no work is repeated for level updates. */
+    private final class DictationHeading extends TextView {
+        private int lastWidth;
+        DictationHeading() { super(MainActivity.this); }
+        @Override protected void onMeasure(int widthSpec,int heightSpec) {
+            int width = MeasureSpec.getSize(widthSpec) - getCompoundPaddingLeft() - getCompoundPaddingRight();
+            if (width > 0 && width != lastWidth && MeasureSpec.getMode(widthSpec) != MeasureSpec.UNSPECIFIED) {
+                lastWidth = width;
+                int height = d(36);
+                for (String sample : DictationPresentation.headings()) {
+                    StaticLayout layout = StaticLayout.Builder.obtain(sample,0,sample.length(),getPaint(),width)
+                        .setBreakStrategy(getBreakStrategy()).setIncludePad(false)
+                        .setLineSpacing(getLineSpacingExtra(),getLineSpacingMultiplier()).build();
+                    height = Math.max(height,layout.getHeight());
+                }
+                setMinHeight(height);
+            }
+            super.onMeasure(widthSpec,heightSpec);
+        }
+    }
+
+    private void present(DictationPresentation ui) {
+        if (!TextUtils.equals(status.getText(),ui.heading)) status.setText(ui.heading);
+        voice.secondary(ui.secondary);
+        voice.state(ui.glyph, holding);
+        voice.setContentDescription(ui.action);
+        hint.setText(ui.hint);
     }
     private String currentLanguage() {
         return lang == null ? Prefs.language(this) : lang;
@@ -543,8 +755,10 @@ public class MainActivity extends Page implements Engine.Listener {
         updateLanguage();
         if (setupArea == null) return;
         setupArea.setVisibility(working()||keyboardVisible?View.GONE:View.VISIBLE);
-        if(keyboardShortcut!=null && working())keyboardShortcut.setVisibility(View.GONE);
-        editorTitle.setText(working() ? (narrow ? "Текст" : "В реальном времени") :
+        editorTitle.setEnabled(!working() && !returning);
+        editorTitle.setFocusable(!working() && !returning);
+        if (!returning) editorTitle.setContentDescription(working() ? null : "Варианты начала записи");
+        editorTitle.setText(working() ? (narrow ? "Текст" : "Черновик") :
             returning ? (requestNeedsReview ? "Проверьте текст" : "Черновик") : narrow?"Текст ▾":"Черновик ▾");
         if (working()) {
             if (tools.getVisibility() == View.VISIBLE) tools.setVisibility(View.INVISIBLE);
@@ -558,45 +772,44 @@ public class MainActivity extends Page implements Engine.Listener {
             }
         }
     }
+    private void tintAction(TextView button,boolean primary) {
+        button.setBackgroundTintList(android.content.res.ColorStateList.valueOf(
+            primary ? accentColor : surfaceAlt(this)));
+        button.setTextColor(primary ? onAccent(this) : accentColor);
+    }
     private void setup() {
-        boolean mic = permission(), keyboard = enabled();
-        // On short screens the help link can share the title row until the keyboard is enabled.
-        keyboardShortcut.setVisibility(keyboard || compact ? View.VISIBLE : View.GONE);
-        keyboardShortcut.setText(keyboard ? "Клавиатура" : "Помощь");
-        keyboardShortcut.setContentDescription(keyboard ? "Клавиатура" : "Как переключаться на Samsung");
-        if (mic) askMic = false;
-        if (phase.equals("idle")) {
-            hint.setText(mic ? (landscape ? "Нажмите или удерживайте" : "Нажмите или удерживайте, пока говорите")
-                             : "Разрешите микрофон · запись по нажатию");
-            voice.setContentDescription(mic ? "Начать диктовку" : "Разрешить микрофон");
-        }
-        if (wide && !compact && (askMic || !keyboard))
-            add(setupArea, txt(askMic ? "Микрофон для клавиатуры" : "Настройка ввода", 20, ink, true), 48, 0);
-        if (!mic && askMic) {
-            add(setupArea, button("Разрешить доступ к микрофону", accentColor, onAccent(this), this::microphone), 48, 8);
-            TextView note = txt("Затем вернитесь к клавиатуре и нажмите на микрофон.", 14, sub, false);
-            note.setGravity(Gravity.CENTER);
-            add(setupArea, note, WRAP, 8);
-        } else if (!mic && (keyboard || !compact)) {
-            add(setupArea, button("Пример без микрофона", surfaceAlt(this), accentColor,
-                () -> open(new Intent(this, PreviewActivity.class))), 48, 12);
-        }
-        if(!keyboardVisible && !Prefs.option(this,"guideSeen",false)){
-            TextView info=txt("TinyASR · до 5 минут на устройстве. После остановки запись проверяется целиком. Сохранение истории включается отдельно.",13,sub,false);
+        DictationPresentation.Access access = micAccess();
+        boolean mic = access == DictationPresentation.Access.READY;
+        boolean text = editor.length() != 0;
+        boolean keyboardGranted = mic && askMic;
+        boolean retry = retryEngine != null;
+        boolean share=text && canShare();
+        sharingNotice.setVisibility(text && !share ? View.VISIBLE : View.GONE);
+        exportButton.setVisibility(share ? View.VISIBLE : View.GONE);
+        copy.setVisibility(share ? View.VISIBLE : View.GONE);
+        if (share) labelSharing(editor.getSelectionStart(),editor.getSelectionEnd());
+        else copyScope.setVisibility(View.GONE);
+        tintAction(copy,share && !retry);
+        tintAction(compare,retry);
+        present(DictationPresentation.idle(access, askMic, text, phase.equals("unverified"),
+            retry,share));
+        if (keyboardGranted) hint.setText("Доступ открыт. Вернитесь к клавиатуре и нажмите на микрофон.");
+        else if (mic && requestedMic && !text) hint.setText("Доступ есть. Нажмите на микрофон ещё раз.");
+        if (keyboardVisible) return;
+        if (askMic || text) return;
+        if (enabled() && (!compact || Prefs.option(this,"guideSeen",false)))
+            add(setupArea,keyboardShortcut,WRAP,4);
+        if (mic && !Prefs.option(this,"guideSeen",false)) {
+            TextView info = txt("Закончите запись, проверьте текст и нажмите «Копировать». Подключать клавиатуру не нужно.",14,sub,false);
             info.setGravity(Gravity.CENTER);
-            add(setupArea,info,WRAP,4);
-            add(setupArea,button("Понятно",Color.TRANSPARENT,accentColor,()->{
-                Prefs.get(this).edit().putBoolean("guideSeen",true).apply();refresh();
-            }),48,0);
-        }
-        if(!keyboardVisible && (!mic||!InputGuide.blocker(this).isEmpty()))
-            add(setupArea,button("Проверить готовность",Color.TRANSPARENT,accentColor,()->open(new Intent(this,InputGuide.class))),48,2);
-        if (!keyboard) {
-            add(setupArea, button(narrow ? "Включить Syllaba" : "Включить клавиатуру Syllaba",
-                mic ? accentColor : surfaceAlt(this), mic ? onAccent(this) : ink, this::openIme), 48, 8);
-            if (!compact && mic && InputGuide.blocker(this).isEmpty())
-                add(setupArea, button(Build.MANUFACTURER.equalsIgnoreCase("samsung")?"Клавиатура Samsung и обложка":"Как переключать клавиатуры",
-                    Color.TRANSPARENT,accentColor, () -> open(new Intent(this,InputGuide.class))),48,0);
+            add(setupArea,info,WRAP,12);
+            add(setupArea,flowButton("Понятно",Color.TRANSPARENT,accentColor,()->{
+                Prefs.get(this).edit().putBoolean("guideSeen",true).apply();
+                refresh();
+            }),WRAP,0);
+        } else if (mic && !InputGuide.blocker(this).isEmpty()) {
+            add(setupArea,flowButton("Проверить готовность",Color.TRANSPARENT,accentColor,
+                () -> open(new Intent(this,InputGuide.class))),WRAP,4);
         }
     }
     @Override
@@ -619,7 +832,8 @@ public class MainActivity extends Page implements Engine.Listener {
         ScreenPolicy.apply(hero, false, phase);
         if (micKey != null) micKey.reset();
         if (working()) {
-            if(!returning && !lastLive.isEmpty()) {
+            if (checkingDraft) stopDraftCheck();
+            else if(!returning && !lastLive.isEmpty()) {
                 engine.cancel();engine=null;phase="unverified";
                 if(!privateSession)Policy.interrupted(this,lastLive);
                 draw();
@@ -641,9 +855,20 @@ public class MainActivity extends Page implements Engine.Listener {
     @Override
     protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
+        if (!returning && requestedMic) {
+            out.putBoolean("micHint",true);
+            out.putBoolean("keyboardHint",askMic);
+        }
         if (!returning && editor != null && !privateDraft && !previousPrivate)
-            { out.putString("draft", working() ? prior : editor.getText().toString());
-              out.putBoolean("unverified", phase.equals("unverified")); }
+        {
+            out.putString("draft", working() ? prior : editor.getText().toString());
+            out.putBoolean("unverified", phase.equals("unverified"));
+            if (!working() && (editor.hasFocus() || editor.hasSelection())) {
+                out.putBoolean("draftFocused",editor.hasFocus());
+                out.putInt("draftStart",editor.getSelectionStart());
+                out.putInt("draftEnd",editor.getSelectionEnd());
+            }
+        }
     }
     private void forgetPasses() {
         if(retryEngine!=null)retryEngine.cancel();
@@ -667,12 +892,22 @@ public class MainActivity extends Page implements Engine.Listener {
         rules=Replacements.read(this);
         return rules.set(rules.find(original[0]),original[0],original[1])==null && proposed.equals(rules.apply(raw)) ? original:null;
     }
+    // A replay never streams into the editor. Leave its existing Editable,
+    // selection and privacy flags untouched if the user stops that replay.
+    private void stopDraftCheck() {
+        if (!checkingDraft || !working()) return;
+        engine.cancel();
+        engine=null;
+        checkingDraft=false;
+        phase="unverified";
+        draw();
+    }
     private void reviewAction(){
         if(working() && "paused".equals(phase)){engine.requestSegment();return;}
         if(retryEngine==null){showComparison();return;}
         Engine next=retryEngine.retry(this);
         if(next==null)return;
-        retryEngine=null;engine=next;phase="refining";draw();next.start();
+        retryEngine=null;checkingDraft=true;engine=next;phase="refining";draw();next.start();
     }
     private boolean versionCurrent(FinalText.Versions passes,VersionSelection pick) {
         return foreground && !isFinishing() && !isDestroyed() && !working() && !returning
@@ -813,11 +1048,20 @@ public class MainActivity extends Page implements Engine.Listener {
     @Override
     public void silence(float value) {
         if (holding || !"listening".equals(phase)) return;
-        hint.setText(SessionTiming.countdown(Prefs.silence(this),value,"Звук остаётся на устройстве"));
+        boolean before=progressRail.counting();
+        boolean quiet=progressRail.quiet(Prefs.silence(this),value);
+        if (before==quiet) return;
+        if (quiet) {
+            beforeSilence=hint.getText();
+            hint.setText(SpeechProgressView.QUIET_HINT);
+        } else {
+            if (SpeechProgressView.QUIET_HINT.contentEquals(hint.getText())) hint.setText(beforeSilence);
+            beforeSilence=null;
+        }
     }
     @Override public void state(String value) {
         timing.phase(value);
-        phase = value;
+        phase = checkingDraft && "loading".equals(value) ? "refining" : value;
         draw();
     }
     @Override
@@ -830,9 +1074,13 @@ public class MainActivity extends Page implements Engine.Listener {
     }
     @Override
     public void progress(long decoded, long total) {
-        if (working() && "refining".equals(phase))
-            { hint.setText(Engine.progressLabel(decoded, total));
-              voice.progress(total > 0 ? Math.min(1f, (float) decoded / total) : 0f); }
+        if (working() && "refining".equals(phase)) {
+            String label=Engine.progressLabel(decoded,total);
+            if (!label.contentEquals(hint.getText())) hint.setText(label);
+            float value=total>0 ? Math.min(1f,(float)decoded/total) : -1f;
+            voice.progress(value);
+            progressRail.progress(value);
+        }
     }
     @Override
     public void level(float normalized, long elapsedMs) {
@@ -897,6 +1145,7 @@ public class MainActivity extends Page implements Engine.Listener {
     }
     @Override
     public void result(String text) {
+        checkingDraft=false;
         if(!allowed()){discard();hint("Обработка остановлена в настройках приватности");return;}
         versions=returning?null:FinalText.versions(this,lastLive,text,!privateSession);
         String output=returning?text:versions.rendered;
@@ -960,21 +1209,31 @@ public class MainActivity extends Page implements Engine.Listener {
     }
     @Override
     public void unverified(String text) {
+        checkingDraft=false;
         if (returning) requestNeedsReview=true;
         showText(text, Integer.MAX_VALUE);
         engine = null;
         phase = "unverified";
         draw();
-        hint.setText("Не удалось проверить всю запись. Проверьте текст перед отправкой.");
-        hint.announceForAccessibility("Не удалось проверить всю запись. Проверьте текст перед отправкой.");
+        if (retryEngine != null) hint("Проверку можно повторить до первой правки.");
+        else hint("Не удалось проверить всю запись. Проверьте текст перед отправкой.");
     }
     @Override
     public void error(int code, String message) {
+        if (checkingDraft) {
+            stopDraftCheck();
+            hint(message);
+            return;
+        }
         if(!returning && working() && !lastLive.isEmpty()){
             engine.cancel();engine=null;phase="unverified";
             if(!privateSession)Policy.interrupted(this,lastLive);
             draw();
         }else discard();
+        if (!returning) {
+            status.setText(phase.equals("unverified") ? "Проверьте текст" : DictationPresentation.FAILURE);
+            voice.state("error",false);
+        }
         hint.setText(message);
         hint.announceForAccessibility(message);
     }

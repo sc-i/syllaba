@@ -24,6 +24,38 @@ const LONG: usize = 75;
 /// Maximum left context frames a subsequent piece may request (4 s).
 const MAX_CTX: usize = (4 * SR / FR) as usize;
 
+// Syllaba: on a lone short utterance the decoder may return an empty
+// hypothesis when given a long tail of silence. Keep the same samples and
+// time base, but retry with the 240 ms context used by the end-of-turn head.
+// Four voiced frames discourage clicks. Never trim a longer phrase.
+fn short_turn_end(flags: &[bool]) -> Option<usize> {
+    let first = flags.iter().position(|&v| v)?;
+    let last = flags.iter().rposition(|&v| v)?;
+    if last - first >= 25 || flags[first..=last].iter().filter(|&&v| v).count() < 4 {
+        return None;
+    }
+    Some((last + 1 + 6).min(flags.len()))
+}
+
+#[cfg(test)]
+mod short_tests {
+    use super::short_turn_end;
+    #[test]
+    fn short_turn_has_bounded_context() {
+        assert_eq!(short_turn_end(&[]), None);
+        assert_eq!(short_turn_end(&[false; 50]), None);
+        assert_eq!(short_turn_end(&[true; 3]), None);
+        assert_eq!(short_turn_end(&[true; 4]), Some(4));
+        let mut flags = [false; 96];
+        flags[5..18].fill(true);
+        assert_eq!(short_turn_end(&flags), Some(24));
+        flags[31] = true;
+        assert_eq!(short_turn_end(&flags), None);
+        assert_eq!(short_turn_end(&[true; 25]), Some(25));
+        assert_eq!(short_turn_end(&[true; 26]), None);
+    }
+}
+
 /// Recognition of a recording fed in chunks; pull decoded pieces with [`Self::next`] (or `Iterator`).
 pub struct Transcription<'m> {
     m: &'m Models,
@@ -332,13 +364,25 @@ impl Transcription<'_> {
             let last = !end && self.audio_eof && b >= n; // the audio ends inside the sentence
             let a = self.open0.saturating_sub(self.ctx).max(self.base_frame);
             let cg = self.ctx_graph.as_ref();
-            let (tk, map) = match pre {
+            let (mut tk, map) = match pre {
                 Some((map, (enc, te))) => (self.m.asr.search(&enc, te, self.lang, self.beam, false, cg), map),
                 None => {
                     let (x, map) = compress(self.audio_slice(a, b), self.vf_slice(a, b), a as i64);
                     (self.m.asr.full(&x, self.lang, self.beam, false, cg), map)
                 }
             };
+            if tk.is_empty() && self.open0 == 0 && !full && b <= 150 {
+                if let Some(stop) = short_turn_end(self.vf_slice(a, b)) {
+                    // The compression map includes any trimmed leading quiet.
+                    // Use only its prefix so retry timestamps stay aligned.
+                    let (x, _) = compress(self.audio_slice(a, b), self.vf_slice(a, b), a as i64);
+                    let frames = map.partition_point(|&frame| frame < (a + stop) as i64);
+                    let retry = self.m.asr.full(&x[..frames * FR as usize], self.lang, self.beam, false, cg);
+                    if words(&self.m.asr.pieces, &retry, 0.0).len() == 1 {
+                        tk = retry;
+                    }
+                }
+            }
             let tk: Vec<Token> = if map.is_empty() {
                 Vec::new()
             } else {

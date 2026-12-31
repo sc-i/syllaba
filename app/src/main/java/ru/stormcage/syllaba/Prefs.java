@@ -10,6 +10,11 @@ final class Prefs {
     static SharedPreferences get(Context c) {
         return c.getSharedPreferences("syllaba", Context.MODE_PRIVATE);
     }
+    static DraftDisplay draftDisplay(Context c) {
+        SharedPreferences p=get(c);
+        return DraftDisplay.from(p.getBoolean("live",true),p.getBoolean("deferPreview",false),
+                p.getBoolean("stablePreview",false));
+    }
     static boolean automatic(String code) {
         return "auto".equals(code) || "auto-all".equals(code)
             || (code != null && code.startsWith("auto:"));

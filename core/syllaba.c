@@ -1,3 +1,7 @@
+#if defined(__ANDROID__) && !defined(SYLLABA_NO_STD)
+#define _GNU_SOURCE
+#include <sched.h>
+#endif
 #include "syllaba.h"
 #include "syllaba_signal.h"
 
@@ -60,6 +64,41 @@ extern void syllaba_context(tinyasr_file *, const tinyasr_session *, const char 
 #ifdef SYLLABA_NO_STD
 #define LIVE_CLOCK asr_clock
 #define LIVE_LOW_CPU 1
+#elif defined(__ANDROID__)
+#define LIVE_CLOCK NULL
+#define LIVE_LOW_CPU 1
+/* Only the dedicated ASR thread and its workers. Restrict the candidate set
+ * to CPUs already allowed for this thread. Never change system policy. */
+static unsigned decoder_workers(void) {
+    cpu_set_t allowed, fast;
+    if (sched_getaffinity(0, sizeof allowed, &allowed) != 0) return 2;
+    int capacity[CPU_SETSIZE] = {0}, peak = 0, count = 0;
+    for (int i = 0; i < CPU_SETSIZE; i++) {
+        if (!CPU_ISSET(i, &allowed)) continue;
+        count++;
+        char path[96];
+        snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%d/cpu_capacity", i);
+        FILE *file = fopen(path, "r");
+        if (!file) continue;
+        int c;
+        if (fscanf(file, "%d", &c) == 1 && c > 0 && c <= 65536) {
+            capacity[i] = c;
+            if (c > peak) peak = c;
+        }
+        fclose(file);
+    }
+    if (count < 2) return 1;
+    if (!peak) return 2;
+    CPU_ZERO(&fast);
+    int n = 0;
+    for (int i = 0; i < CPU_SETSIZE; i++) {
+        if (capacity[i] * 10 < peak * 9) continue;
+        CPU_SET(i, &fast);
+        n++;
+    }
+    if (n < 2 || (n < count && sched_setaffinity(0, sizeof fast, &fast) != 0)) return 2;
+    return n > 4 ? 4 : (unsigned)n;
+}
 #else
 #define LIVE_CLOCK NULL
 #define LIVE_LOW_CPU 0
@@ -157,6 +196,9 @@ syllaba_model *syllaba_load(const char *a, const char *v, const char *p, char *e
         error(err, n, "Out of memory");
         return NULL;
     }
+#if defined(__ANDROID__) && !defined(SYLLABA_NO_STD)
+    tinyasr_set_threads(m, decoder_workers());
+#endif
     out->native = m;
     out->lid = NULL;
     out->refs = 1;

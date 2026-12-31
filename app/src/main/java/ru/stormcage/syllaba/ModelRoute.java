@@ -45,7 +45,7 @@ final class ModelRoute {
         return Languages.installed(c,mode);
     }
     static Languages.Pack forListener(Context c,String language,Engine.Listener listener) {
-        String task=listener instanceof VoiceIme ? KEYBOARD
+        String task=listener instanceof VoiceIme || listener instanceof ReviewRetake ? KEYBOARD
             : listener instanceof SystemClient || listener instanceof RecognizeActivity ? SERVICE : EDITOR;
         return resolve(c,task,language);
     }

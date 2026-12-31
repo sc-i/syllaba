@@ -26,7 +26,12 @@ final class CursorGesture implements View.OnTouchListener {
         key.setClickable(!raw);
         key.setText(label());
     }
-    private String label() {return terminal?"‹  Курсор  ›":"пробел";}
+    private CharSequence spaceLabel="пробел";
+    void spaceLabel(CharSequence label) {
+        spaceLabel=label;
+        if(!terminal && !moving && !held) key.setText(label);
+    }
+    private CharSequence label() {return terminal?"‹  Курсор  ›":spaceLabel;}
     boolean held() {return held;}
     private void startHold() {
         if (held || moving || cancelled || terminal || !key.isPressed() || !key.isShown()

@@ -4,16 +4,11 @@ import android.animation.ValueAnimator;
 import android.content.Context;
 import android.content.res.Configuration;
 import android.graphics.Canvas;
-import android.graphics.Color;
-import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
-import android.graphics.RadialGradient;
-import android.graphics.Shader;
 import android.os.SystemClock;
 import android.view.View;
 import android.view.animation.DecelerateInterpolator;
-import android.view.animation.OvershootInterpolator;
 
 /** Voice action artwork. Gestures, semantics and the selected action belong to its parent. */
 public class VoiceControlView extends View {
@@ -24,20 +19,28 @@ public class VoiceControlView extends View {
     private final Path check = new Path(), copy = new Path();
     private final ValueAnimator press = ValueAnimator.ofFloat(0f, 1f);
     private final DecelerateInterpolator down = new DecelerateInterpolator();
-    private final OvershootInterpolator up = new OvershootInterpolator(1.3f);
-    private Shader face, shadow;
-    private int accent, blue;
+    private static final float[] OFFSETS = { 0, 6, 12, 20, 26, 34, 41, 47, 55, 61 };
+    private int accent, onAccent, focus, soft;
+    private boolean secondary, keyboard;
     private String phase = "";
     private boolean held;
     private float targetLevel, fraction = -1, scale = 1f, scaleFrom, scaleTo = 1f;
     private long busyStart, lastFrame;
+    private final ProgressTimeline pass=new ProgressTimeline();
 
     @Override public CharSequence getAccessibilityClassName() {
         return android.widget.Button.class.getName();
     }
 
+    private final boolean example;
+
     public VoiceControlView(Context context) {
+        this(context,false);
+    }
+
+    VoiceControlView(Context context,boolean example) {
         super(context);
+        this.example=example;
         setWillNotDraw(false);
         paint.setStrokeCap(Paint.Cap.ROUND);
         paint.setStrokeJoin(Paint.Join.ROUND);
@@ -51,19 +54,18 @@ public class VoiceControlView extends View {
         state("idle",false);
     }
 
+    void keyboardSize() { keyboard = true; invalidate(); }
+
+    void secondary(boolean value) {
+        if (secondary != value) { secondary = value; invalidate(); }
+    }
+
     void updatePalette() {
-        accent = Design.accent(getContext());
-        boolean dark = Design.dark(getContext());
-        // Keep the white action glyph legible even with a pastel wallpaper accent.
-        blue = accent;
-        while (Appearance.contrast(blue, Color.WHITE) < 5.3)
-            blue = blend(blue, Color.BLACK, .06f);
-        face = new LinearGradient(-16, -29, 16, 29,
-            new int[] { blend(blue, Color.WHITE, .06f), blue, blend(blue, Color.BLACK, .22f) },
-            new float[] { 0f, .56f, 1f }, Shader.TileMode.CLAMP);
-        shadow = new RadialGradient(0, 3, 40, new int[] {
-            alpha(blue, dark ? 94 : 64), alpha(blue, 0)
-        }, new float[] { .73f, 1f }, Shader.TileMode.CLAMP);
+        Appearance colors = Appearance.current(getContext());
+        accent = colors.accent;
+        onAccent = colors.onAccent;
+        soft = colors.alternate;
+        focus = colors.focus;
         invalidate();
     }
 
@@ -82,9 +84,10 @@ public class VoiceControlView extends View {
             String state;
             switch (next) {
                 case "loading": state="Подготовка"; break;
-                case "listening": state="Идёт запись"; break;
-                case "paused": state="Запись на паузе"; break;
-                case "refining": case "processing": state="Идёт проверка"; break;
+                case "listening": state=example ? "Пример без микрофона" : "Идёт запись"; break;
+                case "paused": state=example ? "Пример на паузе" : "Запись на паузе"; break;
+                case "refining": state="Идёт проверка"; break;
+                case "processing": state="Распознаю"; break;
                 case "review": state="Ожидает подтверждения"; break;
                 case "copy": state="Текст не вставлен"; break;
                 case "blocked": state="Ввод запрещён"; break;
@@ -94,8 +97,12 @@ public class VoiceControlView extends View {
             }
             setStateDescription(state);
         }
-        if (changed && busy()) busyStart = SystemClock.uptimeMillis();
-        if (!"listening".equals(next)) clearLevels();
+        if (changed) {
+            if (busy()) busyStart = SystemClock.uptimeMillis();
+            fraction=-1;
+            pass.clear();
+        }
+        if (!"listening".equals(next) && !"paused".equals(next)) clearLevels();
         updatePress();
         invalidate();
     }
@@ -119,6 +126,7 @@ public class VoiceControlView extends View {
         float next = Float.isNaN(fraction) || fraction < 0 ? -1 : Math.min(1, fraction);
         if (this.fraction == next) return;
         this.fraction = next;
+        pass.checked(next,SystemClock.uptimeMillis(),isShown() && PanelSettingsActivity.motion(getContext()));
         invalidate();
     }
 
@@ -135,18 +143,19 @@ public class VoiceControlView extends View {
     }
 
     private void updatePress() {
-        float end = held || isPressed() ? .94f : 1f;
+        boolean motion = PanelSettingsActivity.motion(getContext());
+        float end = motion && (held || isPressed()) ? .96f : 1f;
         if (end == scaleTo) return;
         press.cancel();
         scaleTo = end;
-        if (!PanelSettingsActivity.motion(getContext()) || !isAttachedToWindow()) {
+        if (!motion || !isAttachedToWindow()) {
             scale = end;
             invalidate();
             return;
         }
         scaleFrom = scale;
-        press.setDuration(end < 1 ? 100 : 250);
-        press.setInterpolator(end < 1 ? down : up);
+        press.setDuration(160);
+        press.setInterpolator(down);
         press.start();
     }
 
@@ -158,16 +167,11 @@ public class VoiceControlView extends View {
     }
 
     private static int alpha(int color, int alpha) { return (color & 0x00ffffff) | (alpha << 24); }
-    private static int blend(int a, int b, float t) {
-        return Color.rgb((int)(Color.red(a)*(1-t)+Color.red(b)*t),
-            (int)(Color.green(a)*(1-t)+Color.green(b)*t), (int)(Color.blue(a)*(1-t)+Color.blue(b)*t));
-    }
-
     // Each bar follows its inner neighbour. No fabricated movement in silence.
-    private boolean advanceWave(long now, boolean motion) {
+    private boolean advanceWave(long now) {
         long dt = lastFrame == 0 ? 16 : Math.max(1, Math.min(50, now - lastFrame));
         lastFrame = now;
-        float gain = motion ? 1f - (float) Math.exp(-dt / 32f) : 1f;
+        float gain = 1f - (float) Math.exp(-dt / 32f);
         float sample = targetLevel;
         boolean changing = false;
         for (int i = 0; i < levels.length; i++) {
@@ -175,84 +179,92 @@ public class VoiceControlView extends View {
             float next = prior + (sample - prior) * gain;
             levels[i] = Math.abs(next - sample) < .003f ? sample : next;
             changing |= levels[i] != targetLevel;
-            if (motion) sample = prior;
+            sample = prior;
         }
         return changing;
     }
 
-    private void drawWave(Canvas canvas, float halfWidth, boolean listening) {
-        int count = Math.min(WAVE.length, (int) ((halfWidth - 44f) / 5.6f));
-        if (count < 1) return;
-        float step = Math.min(7f, (halfWidth - 44f) / count);
+    private void drawWave(Canvas canvas, float radius, float halfWidth, boolean signal) {
+        float start = radius + 12;
+        float available = halfWidth - start - 2;
+        if (available < OFFSETS[1]) return;
         paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(3f);
-        for (int i = 0; i < count; i++) {
-            float x = 46f + i * step;
-            float strength = WAVE[i] * levels[i];
-            float h = listening ? .3f + 18f * strength : .3f;
-            // The changing height conveys level. Keep active strokes at full contrast.
-            paint.setColor(listening ? accent : alpha(accent, (int)(108 * (1f - .62f * i / count))));
+        paint.setStrokeWidth(3);
+        float max = keyboard || getHeight() < dp(90) ? 8 : getHeight() < dp(112) ? 16 : 28;
+        int count = 0;
+        for (; count < OFFSETS.length && OFFSETS[count] <= available; count++) {
+            float x = start + OFFSETS[count];
+            float h = signal ? .3f + (max - 1.8f) * WAVE[count] * levels[count] : .3f;
+            paint.setColor(signal ? accent : alpha(accent, 105));
             canvas.drawLine(-x, -h, -x, h, paint);
             canvas.drawLine(x, -h, x, h, paint);
+        }
+        float end = start + OFFSETS[count-1] + 8;
+        if (count >= 3 && end + 3 <= halfWidth) {
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(LinePalette.SPARK);
+            canvas.drawCircle(end, 0, 3, paint);
         }
     }
 
     @Override protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
-        float cx = getWidth() / 2f, cy = getHeight() / 2f;
-        float unit = Math.min(dp(1), Math.min(cx, cy) / 44f);
-        if (unit <= 0) return;
+        float cx = getWidth() / 2f, cy = getHeight() / 2f, density = dp(1);
+        int diameter = DictationPresentation.diameter(Math.round(getHeight()/density),
+            Math.round(getWidth()/density), keyboard);
+        if (diameter <= 0) return;
         boolean listening = "listening".equals(phase);
         boolean motion = PanelSettingsActivity.motion(getContext());
         long now = SystemClock.uptimeMillis();
-        boolean changing = listening && advanceWave(now, motion);
-        float level = listening ? levels[0] : 0;
+        boolean changing = motion && listening && advanceWave(now);
         canvas.save();
         canvas.translate(cx, cy);
-        canvas.scale(unit, unit);
-        drawWave(canvas, cx / unit, listening);
+        canvas.scale(density, density);
+        float radius = diameter / 2f;
+        // The stop icon and the parent's status describe capture without movement.
+        drawWave(canvas, radius, cx / density, motion && (listening || "paused".equals(phase)));
+        if (isFocused()) {
+            paint.setColor(focus);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(3);
+            canvas.drawCircle(0, 0, radius + 3.5f, paint);
+        }
         canvas.scale(scale, scale);
-
         paint.setStyle(Paint.Style.FILL);
-        paint.setColor(Color.WHITE);
-        paint.setShader(shadow);
-        canvas.drawCircle(0, 3, 40, paint);
-        paint.setShader(null);
-        paint.setColor(alpha(accent, (listening ? 40 : 28) + (int)(24 * level)));
-        canvas.drawCircle(0, 0, 38 + 2 * level, paint);
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(.8f);
-        paint.setColor(alpha(accent, (listening ? 72 : 40) + (int)(36 * level)));
-        canvas.drawCircle(0, 0, 41 + 2 * level, paint);
-        paint.setStyle(Paint.Style.FILL);
-        paint.setColor(Color.WHITE);
-        paint.setShader(face);
-        canvas.drawCircle(0, 0, 33, paint);
-        paint.setShader(null);
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(.8f);
-        paint.setColor(0x42ffffff);
-        canvas.drawCircle(0, 0, 32.6f, paint);
+        paint.setColor(secondary ? soft : accent);
+        canvas.drawCircle(0, 0, radius, paint);
+        if (secondary) {
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setColor(accent);
+            paint.setStrokeWidth(1.8f);
+            canvas.drawCircle(0, 0, radius - 1, paint);
+        }
+        float unit = Math.max(.80f, Math.min(1f, diameter / 66f));
+        canvas.scale(unit, unit);
         drawAction(canvas, listening, motion, now);
         canvas.restore();
-        if (isAttachedToWindow() && motion && (changing || (busy() && fraction < 0))) postInvalidateOnAnimation();
+        if (isShown() && motion && getWindowVisibility()==VISIBLE) {
+            if (changing || busy() && fraction<0) postInvalidateOnAnimation();
+            else if (busy() && pass.moving(now)) postInvalidateDelayed(25);
+        }
     }
 
     private void drawAction(Canvas canvas, boolean listening, boolean motion, long now) {
-        paint.setColor(Color.WHITE);
+        int glyph = secondary ? accent : onAccent;
+        paint.setColor(glyph);
         paint.setStyle(Paint.Style.STROKE);
         paint.setStrokeWidth(2.6f);
-        if ("paused".equals(phase)) {
+        if (listening || "paused".equals(phase)) {
             paint.setStyle(Paint.Style.FILL);
-            canvas.drawRoundRect(-9, -9, 9, 9, 3, 3, paint);
+            canvas.drawRoundRect(-11, -11, 11, 11, 3, 3, paint);
         } else if ("review".equals(phase)) {
             canvas.drawPath(check, paint);
         } else if (busy()) {
             float start = motion && fraction < 0 ? ((now - busyStart) % 1200) * .3f : -90;
-            paint.setColor(0x50ffffff);
+            paint.setColor(alpha(glyph,80));
             canvas.drawCircle(0, 0, 12, paint);
-            paint.setColor(Color.WHITE);
-            canvas.drawArc(-12, -12, 12, 12, start, fraction < 0 ? 245 : 360*fraction, false, paint);
+            paint.setColor(glyph);
+            canvas.drawArc(-12,-12,12,12,start,fraction<0 ? 245 : 360*(motion?pass.at(now):fraction),false,paint);
         } else if ("copy".equals(phase)) {
             canvas.drawRoundRect(-6, -8, 10, 11, 2.5f, 2.5f, paint);
             canvas.drawPath(copy, paint);
@@ -271,13 +283,6 @@ public class VoiceControlView extends View {
                 canvas.drawCircle(13,-3,1.5f,paint);
             } else if ("permission".equals(phase)) {
                 canvas.drawCircle(12, -12, 2.5f, paint);
-            } else if (listening) {
-                paint.setColor(blue);
-                canvas.drawCircle(18, 18, 11, paint);
-                paint.setColor(Color.WHITE);
-                canvas.drawCircle(18, 18, 9.5f, paint);
-                paint.setColor(blue);
-                canvas.drawRoundRect(13.5f, 13.5f, 22.5f, 22.5f, 1.5f, 1.5f, paint);
             }
         }
     }

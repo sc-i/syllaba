@@ -39,10 +39,18 @@ final class ReviewEdits {
     boolean canUndo() { return !past.isEmpty(); }
     boolean canRedo() { return !future.isEmpty(); }
 
+    static boolean fits(String before,String after) {
+        return fits(before.length(),after.length());
+    }
+
+    static boolean fits(int before,int after) {
+        return before>=0 && after>=0 && before<=UNITS-after;
+    }
+
     void record(State before,String after) {
         if(before.text.equals(after)) return;
         // An oversized change must not leave an older action targeting unrelated text.
-        if(before.text.length()+after.length()>UNITS) { clear(); return; }
+        if(!fits(before.text,after)) { clear(); return; }
         while(!future.isEmpty()) units-=future.removeLast().text.length();
         while(past.size()>=LIMIT || units+before.text.length()+after.length()>UNITS)
             units-=past.removeFirst().text.length();

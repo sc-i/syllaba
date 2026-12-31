@@ -152,9 +152,4 @@ final class SessionTiming {
         }
         return reports;
     }
-    static String countdown(int timeout,float fraction,String fallback) {
-        if (timeout<=0 || fraction<.32f) return fallback;
-        int tenths=Math.max(1,(int)Math.ceil(timeout*(1f-fraction)/100f));
-        return "До остановки "+(tenths/10)+","+(tenths%10)+" с · говорите дальше";
-    }
 }

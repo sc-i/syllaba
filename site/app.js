@@ -13,8 +13,8 @@ document.addEventListener('DOMContentLoaded', () => {
   const languages = document.querySelectorAll('[data-lang]');
   const steps = document.querySelectorAll('[data-frame]');
   const slides = {
-    ru: [['Диктуйте', 'Встретимся у фонтана…'], ['Проверьте текст', 'Встретимся у фонтана в шесть.'], ['Готово для вставки', 'Встретимся у фонтана в шесть!']],
-    en: [['Dictate', 'Meet me by the fountain…'], ['Review the text', 'Meet me by the fountain at six.'], ['Ready to paste', 'Meet me by the fountain at six!']]
+    ru: [['Диктуйте', 'Встретимся в шесть.'], ['Замените «шесть»', 'Семь'], ['Проверьте фразу', 'Встретимся в семь.']],
+    en: [['Dictate', 'Meet me at six.'], ['Replace “six”', 'Seven'], ['Review the sentence', 'Meet me at seven.']]
   };
   let frame = 0, timer = null;
   const bars = Array.from({length: 70}, (_, i) => {

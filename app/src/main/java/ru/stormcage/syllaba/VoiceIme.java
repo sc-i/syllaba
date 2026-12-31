@@ -23,6 +23,7 @@ public final class VoiceIme extends InputMethodService implements Engine.Listene
     private boolean hideReturn;
     private boolean choosingVersion;
     private long elapsedAudio;
+    private String reviewLanguage="";
     private Engine retryEngine;
     private FinalText.Versions versions;
     private final android.content.SharedPreferences.OnSharedPreferenceChangeListener policyWatch=(store,key)->{
@@ -66,11 +67,13 @@ public final class VoiceIme extends InputMethodService implements Engine.Listene
         return profile!=null && allowShare && Policy.forApp(this,reviewPackage).share
             && (recovering.isEmpty() || Policy.forApp(getApplicationContext(),priorApp).share && permittedProfile());
     }
+    private final CaptureLanguage captureLanguage=new CaptureLanguage();
     private Engine engine;
     private SessionTiming timing=new SessionTiming(true);
     private InputConnection owner;
     private String phase = "idle", draft = "", composition = "", detected = "";
     private boolean blocked, live, review, interrupted;
+    private DraftDisplay display=DraftDisplay.PANEL;
     private int stable;
     private CharSequence selection;
     private String anchor, following;
@@ -80,6 +83,7 @@ public final class VoiceIme extends InputMethodService implements Engine.Listene
     private String committedPackage, committedText;
     private boolean holding, unverified;
     private final ReviewCaret.Range reviewRange = new ReviewCaret.Range();
+    private ReviewRetake retake;
     private PassDiff.Alternatives alternatives;
     private boolean preparedSelection;
     // Keep an explicit confirmation across restartInput for the same named
@@ -187,6 +191,7 @@ public final class VoiceIme extends InputMethodService implements Engine.Listene
     @Override
     public void onStartInput(EditorInfo editor, boolean restarting) {
         cancelPanel(true);
+        if (retake != null) endRetake();
         if (restarting && canRestoreReview(editor)) {
             super.onStartInput(editor, true);
             owner = getCurrentInputConnection();
@@ -391,7 +396,12 @@ public final class VoiceIme extends InputMethodService implements Engine.Listene
                 }
             }
         }
-        if (panel!=null && isInputViewShown() && (panel.navigate(keyCode,event) ||
+        // A modal sheet can swallow the microphone shortcut. Never dispatch it twice.
+        if (panel!=null && isInputViewShown() && panel.navigate(keyCode,event)) {
+            intercepted.put(keyCode,event.getDownTime());
+            return true;
+        }
+        if (panel!=null && isInputViewShown() && (
             (keyCode==KeyEvent.KEYCODE_LANGUAGE_SWITCH && owner==null && !blocked)
             || (!blocked && (owner==null||"listening".equals(phase)||"paused".equals(phase)) && PanelSettingsActivity.shortcut(this,event)))) {
             if(event.getRepeatCount()==0) {
@@ -417,7 +427,25 @@ public final class VoiceIme extends InputMethodService implements Engine.Listene
             intercepted.put(keyCode,event.getDownTime());
             if (event.getRepeatCount() == 0) {
                 String step=ReviewEdits.shortcut(keyCode,event);
-                if(keyCode==KeyEvent.KEYCODE_A && event.hasModifiers(KeyEvent.META_CTRL_ON)
+                if(keyCode==KeyEvent.KEYCODE_L || (keyCode==KeyEvent.KEYCODE_DPAD_UP
+                        || keyCode==KeyEvent.KEYCODE_DPAD_DOWN) && event.hasModifiers(KeyEvent.META_ALT_ON)) {
+                    if(!panel.choosing()) editLine(keyCode==KeyEvent.KEYCODE_L
+                            ? (event.isShiftPressed()?ReviewLine.SENTENCE:ReviewLine.SELECT)
+                            : keyCode==KeyEvent.KEYCODE_DPAD_UP ? ReviewLine.UP : ReviewLine.DOWN);
+                } else if((keyCode==KeyEvent.KEYCODE_K || keyCode==KeyEvent.KEYCODE_P)
+                        && panelVisible && same() && pendingVerification==null) {
+                    if(!panel.choosing()) action(keyCode==KeyEvent.KEYCODE_K?"reviewCase":"reviewPairs");
+                } else if(keyCode==KeyEvent.KEYCODE_I) {
+                    if(!panel.choosing()) showDraftStats();
+                } else if(keyCode==KeyEvent.KEYCODE_R) {
+                    if(!panel.choosing()) jumpRepeat(event.isShiftPressed());
+                } else if(keyCode==KeyEvent.KEYCODE_D) {
+                    if(!panel.choosing()) jumpMatch(event.isShiftPressed());
+                } else if(keyCode==KeyEvent.KEYCODE_G && panelVisible && same() && pendingVerification==null) {
+                    PassDiff.Change change=adjacentChange(event.isShiftPressed());
+                    if(change==null) toast("Других различий для замены нет");
+                    else selectChange(change);
+                } else if(keyCode==KeyEvent.KEYCODE_A && event.hasModifiers(KeyEvent.META_CTRL_ON)
                         && same() && pendingVerification==null) {
                     reviewRange.restore(0,draft.length());
                     showReviewRange();
@@ -454,8 +482,20 @@ public final class VoiceIme extends InputMethodService implements Engine.Listene
                 return true;
             }
         }
+        if (retake != null && hardware && (event.isPrintingKey() || enter || event.isCtrlPressed()
+                || event.isMetaPressed() || keyCode == KeyEvent.KEYCODE_DEL
+                || keyCode == KeyEvent.KEYCODE_FORWARD_DEL)) {
+            // During a correction, typing must not edit the underlying field.
+            intercepted.put(keyCode,event.getDownTime());
+            return true;
+        }
         if (keyCode == KeyEvent.KEYCODE_BACK) {
             if (panel != null && panel.closeChoices()) return true;
+            if (retake != null) {
+                intercepted.put(keyCode,event.getDownTime());
+                action("cancel");
+                return true;
+            }
             cancelPanel(true);
             cancelPending();
         }
@@ -470,6 +510,13 @@ public final class VoiceIme extends InputMethodService implements Engine.Listene
     // the field while the user is still editing the replacement. No clipboard access.
     static boolean reviewShortcut(int code, KeyEvent event) {
         switch (code) {
+        case KeyEvent.KEYCODE_I:
+            return event.hasModifiers(KeyEvent.META_CTRL_ON);
+        case KeyEvent.KEYCODE_K: case KeyEvent.KEYCODE_P:
+            return event.hasModifiers(KeyEvent.META_CTRL_ON|KeyEvent.META_SHIFT_ON);
+        case KeyEvent.KEYCODE_L: case KeyEvent.KEYCODE_G: case KeyEvent.KEYCODE_D: case KeyEvent.KEYCODE_R:
+            return event.hasModifiers(KeyEvent.META_CTRL_ON)
+                || event.hasModifiers(KeyEvent.META_CTRL_ON|KeyEvent.META_SHIFT_ON);
         case KeyEvent.KEYCODE_COPY: case KeyEvent.KEYCODE_CUT: case KeyEvent.KEYCODE_PASTE:
             return true;
         case KeyEvent.KEYCODE_A: case KeyEvent.KEYCODE_X: case KeyEvent.KEYCODE_C:
@@ -483,6 +530,7 @@ public final class VoiceIme extends InputMethodService implements Engine.Listene
         case KeyEvent.KEYCODE_ENTER: case KeyEvent.KEYCODE_NUMPAD_ENTER:
         case KeyEvent.KEYCODE_DPAD_LEFT: case KeyEvent.KEYCODE_DPAD_RIGHT:
         case KeyEvent.KEYCODE_DPAD_UP: case KeyEvent.KEYCODE_DPAD_DOWN:
+        case KeyEvent.KEYCODE_PAGE_UP: case KeyEvent.KEYCODE_PAGE_DOWN:
         case KeyEvent.KEYCODE_MOVE_HOME: case KeyEvent.KEYCODE_MOVE_END:
             return event.isCtrlPressed() || event.isAltPressed() || event.isMetaPressed()
                 || (code == KeyEvent.KEYCODE_FORWARD_DEL && event.isShiftPressed());
@@ -491,6 +539,18 @@ public final class VoiceIme extends InputMethodService implements Engine.Listene
     }
     private void showReviewRange() {
         panel.reviewCursor(reviewRange.cursor,reviewRange.anchor);
+        panel.offerVoiceReplacement(canRetake());
+        ReviewLine line=reviewLine();
+        int lines=line!=null && (line.start>0 || line.end<draft.length()) ? line.actions() : 0;
+        ReviewSentence sentence=line==null ? null : line.sentence();
+        if(sentence!=null && sentence.multiple) lines|=ReviewLine.SENTENCE;
+        if(canFormatSelection()) {
+            int start=reviewRange.start(-1),end=reviewRange.end(-1);
+            ReviewMatch match=ReviewMatch.adjacent(draft,start,end,false);
+            panel.reviewFormats(ReviewChoice.cases(draft,start,end).length>0,
+                    ReviewChoice.pairs(draft,start,end).length>0,lines,match!=null,
+                    match!=null && ReviewBatch.preview(draft,start,end,match,selectedAlternatives())!=null);
+        } else panel.reviewFormats(false,false,lines,false);
         FinalText.Versions source=versions;
         if(!reviewRange.selected() || source==null || pendingVerification!=null || owner==null) {
             alternatives=null;
@@ -509,11 +569,155 @@ public final class VoiceIme extends InputMethodService implements Engine.Listene
         });
     }
 
-    private String[] selectedAlternatives() {
-        if(!reviewRange.selected() || versions==null) return new String[0];
+    private void jumpRepeat(boolean back) {
+        if(panel==null || !panelVisible || owner==null || !same() || !interactive() || blocked
+                || !"review".equals(phase) || pendingVerification!=null || engine!=null) return;
+        int pos=reviewPosition();
+        ReviewRepeat hit=ReviewRepeat.adjacent(draft,reviewRange.selected()?reviewRange.anchor:pos,pos,back);
+        if(hit==null || ReviewCaret.afterEdit(draft,hit.start)!=hit.start
+                || ReviewCaret.afterEdit(draft,hit.end)!=hit.end) {
+            toast("Соседних повторов нет");
+            return;
+        }
+        clearAccent();
+        reviewRange.restore(hit.start,hit.end);
+        showReviewRange();
+        DictationPanel host=panel;
+        FinalText.Versions source=versions;
+        InputConnection target=owner;
+        String previous=draft;
+        host.suggestRemoval(hit.number,hit.total,hit.words,()->{
+            if(owner!=target || blocked || !reviewCurrent(host,source,previous,hit.start,hit.end)) return;
+            replaceReview(hit.start,hit.end,"");
+        });
+    }
+
+    private void replaceMatches() {
+        if(panel==null || !panelVisible || !same() || !interactive() || !canFormatSelection()) return;
+        int fixed=reviewRange.anchor,moving=reviewRange.cursor;
+        ReviewMatch hit=ReviewMatch.adjacent(draft,fixed,moving,false);
+        ReviewBatch batch=ReviewBatch.preview(draft,fixed,moving,hit,selectedAlternatives());
+        if(batch==null) return;
+        DictationPanel host=panel;
+        FinalText.Versions source=versions;
+        InputConnection target=owner;
+        String previous=draft;
+        host.dialog(batch.title(),batch.labels(),i->{
+            if(owner!=target || blocked || !interactive() || !reviewCurrent(host,source,previous,fixed,moving)) return;
+            ReviewEdits.State state=batch.apply(i);
+            if(state==null) return;
+            if(ReviewCaret.afterEdit(state.text,state.anchor)!=state.anchor
+                    || ReviewCaret.afterEdit(state.text,state.cursor)!=state.cursor) return;
+            applyReviewState(state);
+        });
+    }
+
+    private void jumpMatch(boolean back) {
+        if(panel==null || !panelVisible || !same() || !interactive() || blocked
+                || !"review".equals(phase) || pendingVerification!=null) return;
+        if(!canFormatSelection()) { toast("Выделите слово или фразу"); return; }
+        ReviewMatch hit=ReviewMatch.adjacent(draft,reviewRange.anchor,reviewRange.cursor,back);
+        if(hit==null || ReviewCaret.afterEdit(draft,hit.anchor)!=hit.anchor
+                || ReviewCaret.afterEdit(draft,hit.cursor)!=hit.cursor) {
+            toast("Других точных совпадений нет");
+            return;
+        }
+        clearAccent();
+        reviewRange.restore(hit.anchor,hit.cursor);
+        showReviewRange();
+        panel.matchSelected(hit.number,hit.total);
+    }
+
+    private ReviewLine reviewLine() {
+        if(!"review".equals(phase) || blocked || owner==null || pendingVerification!=null) return null;
+        int pos=reviewPosition();
+        return ReviewLine.at(draft, reviewRange.selected()?reviewRange.anchor:pos,pos);
+    }
+
+    private void editLine(int operation) {
+        if(panel==null || !panelVisible || !same() || engine!=null || !interactive() || blocked
+                || !"review".equals(phase) || pendingVerification!=null) return;
+        ReviewLine line=reviewLine();
+        if(line==null) { toast("Установите курсор внутри одной строки"); return; }
+        clearAccent();
+        if(operation==ReviewLine.SENTENCE) {
+            ReviewSentence sentence=line.sentence();
+            if(sentence==null) { toast("Поставьте курсор внутри предложения"); return; }
+            reviewRange.restore(sentence.start,sentence.end);
+            showReviewRange();
+            return;
+        }
+        if(operation==ReviewLine.SELECT) {
+            reviewRange.restore(line.start,line.end);
+            showReviewRange();
+            return;
+        }
+        ReviewEdits.State state=line.moved(operation==ReviewLine.DOWN);
+        if(state==null) { toast("Строку нельзя переместить в эту сторону"); return; }
+        applyReviewState(state);
+    }
+
+    private void applyReviewState(ReviewEdits.State state) {
+        if(!draft.equals(state.text)) {
+            if(retryEngine!=null) { retryEngine.cancel(); retryEngine=null; }
+            reviewEdits.record(reviewState(),state.text);
+            manuallyEdited=true;
+            draft=state.text;
+            stable=draft.length();
+        }
+        reviewRange.restore(state.anchor,state.cursor);
+        render();
+    }
+
+    private boolean canFormatSelection() {
+        if(!"review".equals(phase) || !reviewRange.selected() || owner==null
+                || pendingVerification!=null || blocked) return false;
+        int start=reviewRange.start(-1), end=reviewRange.end(-1);
+        return start>=0 && end<=draft.length() && end-start<=1024
+            && ReviewCaret.afterEdit(draft,start)==start && ReviewCaret.afterEdit(draft,end)==end;
+    }
+
+    private void chooseFormat(boolean pairs) {
+        if(panel==null || !panelVisible || !same() || !"review".equals(phase)) return;
+        if(!canFormatSelection()) { toast("Выделите текст в одной строке"); return; }
+        int start=reviewRange.start(-1),end=reviewRange.end(-1);
+        ReviewChoice[] choices=pairs ? ReviewChoice.pairs(draft,start,end) : ReviewChoice.transforms(draft,start,end);
+        if(choices.length==0) { toast(pairs?"Выделите текст в одной строке":"Выделите текст с буквами"); return; }
+        String[] labels=new String[choices.length];
+        for(int i=0;i<choices.length;i++) labels[i]=choices[i].caption();
+        int anchor=reviewRange.anchor, cursor=reviewRange.cursor;
+        String previous=draft;
+        DictationPanel host=panel;
+        FinalText.Versions source=versions;
+        InputConnection target=owner;
+        host.dialog(pairs?"Кавычки и скобки":"Регистр и раскладка",labels,i->{
+            if(owner!=target || blocked || !reviewCurrent(host,source,previous,anchor,cursor)) return;
+            replaceReview(Math.min(anchor,cursor),Math.max(anchor,cursor),choices[i].text);
+        });
+    }
+
+    private PassDiff.Alternatives reviewAlternatives() {
         if(alternatives==null)
             alternatives=new PassDiff.Alternatives(draft,versions.live,versions.checked,versions.commands,versions.rendered);
-        return alternatives.selected(reviewRange.start(-1),reviewRange.end(-1));
+        return alternatives;
+    }
+
+    private String[] selectedAlternatives() {
+        if(!reviewRange.selected() || versions==null) return new String[0];
+        return reviewAlternatives().selected(reviewRange.start(-1),reviewRange.end(-1));
+    }
+
+    private PassDiff.Change adjacentChange(boolean backwards) {
+        if(versions==null || pendingVerification!=null || owner==null) return null;
+        return reviewAlternatives().adjacent(reviewRange.anchor,reviewRange.cursor,backwards,
+            manuallyEdited?versions.rendered:null);
+    }
+
+    private void selectChange(PassDiff.Change change) {
+        clearAccent();
+        reviewRange.restore(change.start,change.end);
+        showReviewRange();
+        panel.differenceSelected(change.number,change.total);
     }
 
     private boolean reviewCurrent(DictationPanel host,FinalText.Versions source,String previous,int fixed,int moving) {
@@ -547,6 +751,11 @@ public final class VoiceIme extends InputMethodService implements Engine.Listene
         case KeyEvent.KEYCODE_DPAD_DOWN:
             reviewRange.vertical(draft,code==KeyEvent.KEYCODE_DPAD_DOWN,event.isShiftPressed());
             showReviewRange();
+            return true;
+        case KeyEvent.KEYCODE_PAGE_UP:
+        case KeyEvent.KEYCODE_PAGE_DOWN:
+            if(pendingVerification==null && panel!=null && panel.reviewPage(reviewRange,draft,
+                    code==KeyEvent.KEYCODE_PAGE_DOWN,event.isShiftPressed())) showReviewRange();
             return true;
         case KeyEvent.KEYCODE_MOVE_HOME:
         case KeyEvent.KEYCODE_MOVE_END:
@@ -592,6 +801,58 @@ public final class VoiceIme extends InputMethodService implements Engine.Listene
         }
         return true;
     }
+    private boolean canRetake() {
+        return "review".equals(phase) && reviewRange.selected() && owner != null
+            && engine == null && pendingVerification == null && !choosingVersion;
+    }
+
+    private void beginRetake() {
+        if (!canRetake() || panel == null || !panelVisible || !isInputViewShown() || panel.choosing()
+                || !interactive() || !same() || denied(getCurrentInputEditorInfo())) return;
+        if (!permitted()) { toast("Для замены нужен доступ к микрофону"); return; }
+        String language = captureLanguage.display(profile.language);
+        String problem = InputGuide.blocker(this,language);
+        if (!problem.isEmpty()) { toast(problem); return; }
+        ReviewRetake take = new ReviewRetake(draft,reviewRange,this,this::updateRetake);
+        if (!take.matches(draft,reviewRange)) return;
+        cancelConfirmation();
+        retake = take;
+        engine = new Engine(this,language,Prefs.silence(this),null,take,personal);
+        engine.app(reviewPackage);
+        phase = "loading";
+        render();
+        if (retake == take) engine.start();
+    }
+
+    // The original draft, selection, comparison, retry and undo stack stay
+    // intact until a checked result arrives for this exact input session.
+    private void endRetake() {
+        retake.cancel();
+        retake = null;
+        if (engine != null) engine.cancel();
+        engine = null;
+        phase = "review";
+    }
+
+    private void updateRetake(ReviewRetake take) {
+        if (take != retake) return;
+        if (!same() || !interactive() || !panelVisible || denied(getCurrentInputEditorInfo())) {
+            clear(false);
+            reset();
+            return;
+        }
+        if (take.failure == null && take.checked == null && permitted()) { render(); return; }
+        endRetake();
+        String insert = permitted() && take.matches(draft,reviewRange) ? take.replacement(this,personal) : null;
+        if (insert == null || draft.substring(take.start,take.end).equals(insert)) {
+            render();
+            toast(take.failure != null ? take.failure : insert == null
+                ? "Замена не распознана. Текст сохранён" : "Распознано то же самое");
+            return;
+        }
+        replaceReview(take.start,take.end,insert);
+    }
+
     private void replaceReview(int start, int end, String insert) {
         start=reviewRange.start(start);
         end=reviewRange.end(end);
@@ -722,7 +983,7 @@ public final class VoiceIme extends InputMethodService implements Engine.Listene
     private void reset() {
         if (panel != null) panel.closeChoices();
         forgetEdits();
-        draft = blocked ? "Для этого поля используйте обычную клавиатуру." : "";
+        draft = blocked ? DictationPanel.PROTECTED_HINT : "";
         phase = blocked ? "blocked" : permitted() ? "idle" : "permission";
         stable = 0;
         render();
@@ -740,6 +1001,12 @@ public final class VoiceIme extends InputMethodService implements Engine.Listene
         panelVisible = false;
         ScreenPolicy.apply(panel, false, phase);
     }
+    private void showLanguage() {
+        EditorInfo info=getCurrentInputEditorInfo();
+        String base=profile!=null ? profile.language : info==null || blocked
+            ? ModelRoute.language(this,ModelRoute.KEYBOARD) : Policy.forApp(this,info.packageName).language;
+        panel.imeLanguage(captureLanguage.display(base),detected,captureLanguage.temporary());
+    }
     private void render() {
         // Moving the in-panel caret skips render. A new draft or pass always invalidates its ranges.
         alternatives=null;
@@ -748,12 +1015,14 @@ public final class VoiceIme extends InputMethodService implements Engine.Listene
         if (panel == null)
             return;
         panel.correction(engine);
-        panel.language(profile!=null?profile.language:ModelRoute.language(this,ModelRoute.KEYBOARD), detected);
-        panel.stable(stable);
+        showLanguage();
+        boolean hidden=display.hidden(phase);
+        panel.deferredPreview(hidden);
+        panel.stable(hidden ? 0 : retake == null ? stable : retake.stable);
         String detail = "";
         if (!TextUtils.isEmpty(selection) && ("listening".equals(phase) || "review".equals(phase)
             || "paused".equals(phase) || "refining".equals(phase))) {
-            detail = SelectionGuard.label(selection,privateSession);
+            detail = SelectionGuard.label(selection,privateSession || hidden);
         }
         if (interrupted) detail = "Запись прервана · проверьте текст";
         if (unverified) detail = "Повторная проверка не удалась";
@@ -761,10 +1030,12 @@ public final class VoiceIme extends InputMethodService implements Engine.Listene
             detail = rejected == DraftCheck.Result.SHORTENED ? "Поле заполнено"
                 : rejected == DraftCheck.Result.REJECTED ? "Поле не приняло текст" : "Поле изменилось";
         panel.editor(getCurrentInputEditorInfo());
-        panel.reviewActions("paused".equals(phase)||retryEngine!=null,versions!=null);
+        panel.voiceReplacement(retake != null);
+        if (retake != null) detail = "Замена выделения";
+        panel.reviewActions(retake == null && ("paused".equals(phase)||retryEngine!=null),retake == null && versions!=null);
         panel.recoveryActions(owner==null && !blocked && (!recovery.isEmpty()||!Policy.pending(this).isEmpty()),
             profile!=null?privateSession:Policy.oncePending(this),shareAllowed());
-        panel.render(phase, draft, detail);
+        panel.render(phase, display.text(phase,retake == null ? draft : retake.partial), detail);
         if ("review".equals(phase)) {
             showReviewRange();
             if(reviewTyping.accent()!=0)panel.reviewAccent(reviewTyping.accent());
@@ -781,6 +1052,7 @@ public final class VoiceIme extends InputMethodService implements Engine.Listene
             && getCurrentInputEditorInfo().fieldId==reviewField && getCurrentInputEditorInfo().inputType==reviewType;
     }
     private void clear(boolean discard) {
+        if (retake != null) endRetake();
         clearAccent();
         cancelConfirmation();
         cancelPending();
@@ -804,6 +1076,7 @@ public final class VoiceIme extends InputMethodService implements Engine.Listene
             if(target!=owner || profile!=ending) return;
         }
         if(retryEngine!=null)retryEngine.cancel();
+        captureLanguage.clear();
         retryEngine=null;versions=null;profile=null;recovering="";elapsedAudio=0;choosingVersion=false;
         owner = null;
         reviewBinding = null;
@@ -811,7 +1084,7 @@ public final class VoiceIme extends InputMethodService implements Engine.Listene
         selection = null;
         // A later selection belongs to the user, even at the same offsets.
         selectedAt=-1; selectedPhrase="";
-        composition = draft = detected = "";
+        composition = draft = detected = reviewLanguage = "";
         forgetEdits();
         anchor = following = null;
         holding = false;
@@ -836,18 +1109,19 @@ public final class VoiceIme extends InputMethodService implements Engine.Listene
                 action("permission");
             return;
         }
-        String problem=InputGuide.blocker(this,Policy.forApp(this,getCurrentInputEditorInfo().packageName).language);
+        String problem=InputGuide.blocker(this,captureLanguage.display(Policy.forApp(this,getCurrentInputEditorInfo().packageName).language));
         if(!problem.isEmpty()){phase="error";draft=problem;render();return;}
         owner = ic;
         holding = held;
         interrupted = unverified = false;
         reviewRange.reset(-1);
         preparedSelection = false;
-        draft = composition = detected = "";
+        draft = composition = detected = reviewLanguage = "";
         forgetEdits();
         stable = 0;
         EditorInfo current=getCurrentInputEditorInfo();
         profile=Policy.begin(this,current.packageName);
+        captureLanguage.begin();
         if(!profile.capture){clear(false);reset();return;}
         contextual=!EditorAction.url(current);
         privateSession=!profile.personal || !autoField(current);
@@ -874,7 +1148,8 @@ public final class VoiceIme extends InputMethodService implements Engine.Listene
         following=field.after;
         anchor=field.before;
         rejected = null;
-        live = !review && !profile.copyOnly && !FinalText.onlyCommands(this) && Prefs.option(this, "live", true) && TextUtils.isEmpty(selection)
+        display=Prefs.draftDisplay(this);
+        live = display.composes() && !review && !profile.copyOnly && !FinalText.onlyCommands(this) && TextUtils.isEmpty(selection)
             && (getCurrentInputEditorInfo().inputType & InputType.TYPE_MASK_CLASS)
                 == InputType.TYPE_CLASS_TEXT;
         phase = "loading";
@@ -883,7 +1158,7 @@ public final class VoiceIme extends InputMethodService implements Engine.Listene
         if(!same() || !interactive() || !permitted()){clear(false);reset();return;}
         timing=new SessionTiming(true);
         timing.start();
-        engine = new Engine(this, profile.language, held ? 0 : Prefs.silence(this), null, this, personal);
+        engine = new Engine(this, captureLanguage.display(profile.language), held ? 0 : Prefs.silence(this), null, this, personal);
         engine.app(reviewPackage);
         engine.start(automatic);
     }
@@ -926,7 +1201,8 @@ public final class VoiceIme extends InputMethodService implements Engine.Listene
             if (afterPreview != AfterPreview.ACCEPT) afterPreview = AfterPreview.PREVIEW;
             return;
         }
-        String next = TextEdges.preview(anchor,following,draft,
+        String words=display.fieldText(draft,stable,offset->ReviewCaret.floor(draft,offset));
+        String next = TextEdges.preview(anchor,following,words,
             Prefs.option(this,"literal",false),Prefs.option(this,"joinSpaces",true));
         if (next.equals(composition))
             return;
@@ -1067,6 +1343,7 @@ public final class VoiceIme extends InputMethodService implements Engine.Listene
         if(personal && !privateSession)Policy.remember(this,inserted,false);
         if(!recovering.isEmpty())consumeRecovery();
         if(retryEngine!=null)retryEngine.cancel();
+        captureLanguage.clear();
         retryEngine=null;versions=null;profile=null;
         anchor = following = null;
         owner = null;
@@ -1126,11 +1403,71 @@ public final class VoiceIme extends InputMethodService implements Engine.Listene
         gateStatus("keyboard chooser fallback");
         picker();
     }
+    private void passOptions() {
+        Engine source=engine;
+        DictationPanel host=panel;
+        InputConnection target=owner;
+        if(source==null || host==null || !panelVisible || !same() || !"paused".equals(phase)) return;
+        FinalPass base=source.pausedOptions();
+        if(base==null) return;
+        host.dialog("Только для этой записи",base.labels(),row->{
+            if(panel!=host || !panelVisible || owner!=target || engine!=source || !same() || !interactive()
+                    || !"paused".equals(phase) || source.pausedOptions()!=base) return;
+            if(row==0) {
+                source.requestSegment();
+                return;
+            }
+            FinalPass next=base.select(row);
+            if(source.changeOptions(base,next)) {
+                render();
+                toast("Проверка записи · "+next.summary());
+            } else toast("Дождитесь завершения проверки");
+        });
+    }
+
+    private void confirmExit(String key) {
+        DictationPanel host=panel;
+        Engine source=engine;
+        InputConnection target=owner;
+        Policy session=profile;
+        String before=phase;
+        boolean capture="listening".equals(before) || "paused".equals(before);
+        if(capture && source!=null) source.pause(true);
+        holding=false;
+        host.dialog(capture?"Что сделать с записью?":"Отбросить черновик?",ReviewExit.options(before),row->{
+            if(host!=panel || !panelVisible || target!=owner || source!=engine || session!=profile
+                    || !interactive() || !same()) return;
+            switch(ReviewExit.choose(before,phase,row)) {
+                case CHECK:
+                    if(source!=null) action("stop");
+                    return;
+                case DISCARD:
+                    clear(true);
+                    if(owner!=null || panel!=host || !panelVisible || target!=getCurrentInputConnection()) return;
+                    reset();
+                    if(!"cancel".equals(key) && !"holdCancel".equals(key)) action(key);
+                    return;
+                default: return;
+            }
+        });
+    }
+
     private void action(String key) {
         clearAccent();
         cancelPanel(true);
         cancelPending();
         if ("choosing".equals(key)) return;
+        if ("retake".equals(key)) { beginRetake(); return; }
+        if (retake != null) {
+            if ("cancel".equals(key)) {
+                endRetake();
+                if (same() && interactive()) render();
+                else { clear(false); reset(); }
+                return;
+            }
+            if (!"pause".equals(key) && !"resume".equals(key) && !"stop".equals(key)
+                    && !key.startsWith("refine:")) return;
+        }
         if ("undo".equals(key) || "redo".equals(key)) {
             stepEdit("redo".equals(key));
             return;
@@ -1140,12 +1477,18 @@ public final class VoiceIme extends InputMethodService implements Engine.Listene
                 && engine.chooseRefinementLanguage(key.substring(7))) render();
             return;
         }
-        if (key.startsWith("choose:")) {
+        if (key.startsWith("choose:") || key.startsWith("once:")) {
             if (owner == null && !blocked) {
-                String mode = key.substring(7);
+                boolean once=key.startsWith("once:");
+                String mode = key.substring(once?5:7);
                 Languages.Pack pack = ModelRoute.resolve(this,ModelRoute.KEYBOARD,mode);
                 if (pack != null) {
-                    ModelRoute.bind(this,ModelRoute.keyboardTarget(this),pack,mode);
+                    if (once) {
+                        if (!captureLanguage.select(mode)) return;
+                    } else {
+                        if (!ModelRoute.bind(this,ModelRoute.keyboardTarget(this),pack,mode)) return;
+                        captureLanguage.clear();
+                    }
                     detected = "";
                     render();
                 }
@@ -1187,13 +1530,9 @@ public final class VoiceIme extends InputMethodService implements Engine.Listene
             return;
         }
         if (panel!=null && !"backspace".equals(key)) SessionFeedback.haptic(panel,key);
-        if(("keyboard".equals(key)||"picker".equals(key)||"cancel".equals(key)||"settings".equals(key)||"holdCancel".equals(key))
-            && owner!=null && (draft.length()>80 || elapsedAudio>30000)) {
-            if(engine!=null)engine.pause(true);
-            holding=false;
-            panel.dialog("Отбросить длинную запись?",new String[]{"Продолжить","Отбросить"},i->{
-                if(i==1){elapsedAudio=0;clear(true);reset();if(!"cancel".equals(key))action(key);}
-            });
+        if (owner!=null && panel!=null &&
+                ReviewExit.protect(key,holding,reviewEdits.canUndo() || reviewEdits.canRedo(),draft.length(),elapsedAudio)) {
+            confirmExit(key);
             return;
         }
         switch (key) {
@@ -1238,6 +1577,7 @@ public final class VoiceIme extends InputMethodService implements Engine.Listene
             case "holdLock":
                 holding=false;
                 return;
+            case "passOptions": passOptions(); return;
             case "retry":
                 if(same() && "paused".equals(phase) && engine!=null)engine.requestSegment();
                 else if(same() && retryEngine!=null && !manuallyEdited){
@@ -1248,6 +1588,21 @@ public final class VoiceIme extends InputMethodService implements Engine.Listene
                     engine=next;phase="refining";unverified=false;versions=null;
                     render();engine.start();
                 }
+                return;
+            case "draftStats": showDraftStats(); return;
+            case "repeatNext": jumpRepeat(false); return;
+            case "matchBatch": replaceMatches(); return;
+            case "matchNext": jumpMatch(false); return;
+            case "matchPrevious": jumpMatch(true); return;
+            case "sentenceSelect": editLine(ReviewLine.SENTENCE); return;
+            case "lineSelect": editLine(ReviewLine.SELECT); return;
+            case "lineUp": editLine(ReviewLine.UP); return;
+            case "lineDown": editLine(ReviewLine.DOWN); return;
+            case "reviewCase":
+                chooseFormat(false);
+                return;
+            case "reviewPairs":
+                chooseFormat(true);
                 return;
             case "reviewText":
                 compare();
@@ -1272,6 +1627,7 @@ public final class VoiceIme extends InputMethodService implements Engine.Listene
                         action("languages");
                         return;
                     }
+                    captureLanguage.clear();
                     Prefs.cycle(this);
                     detected = "";
                     render();
@@ -1403,6 +1759,7 @@ public final class VoiceIme extends InputMethodService implements Engine.Listene
             if(!here){
                 if(!Policy.canRestore(this,source,info.packageName)||disk&&!Policy.permitsPending(this,words))return;
                 priorApp=source;fromQueue=disk;
+                captureLanguage.clear();
                 owner=target;profile=p;reviewPackage=info.packageName;
                 reviewField=info.fieldId;reviewType=info.inputType;
                 allowShare=p.share && (priorApp.isEmpty()||Policy.forApp(getApplicationContext(),priorApp).share);
@@ -1445,6 +1802,18 @@ public final class VoiceIme extends InputMethodService implements Engine.Listene
             && TextUtils.equals(phrase,ex.text.subSequence(ex.selectionStart,ex.selectionEnd)))
             target.setSelection(end,end);
     }
+    private void showDraftStats() {
+        if(panel==null || !panelVisible || owner==null || !same() || !interactive() || blocked
+                || !"review".equals(phase) || pendingVerification!=null || engine!=null) return;
+        String info=DraftStats.describe(draft,reviewRange.anchor,reviewRange.cursor,ReviewCaret::graphemeCount);
+        if(versions!=null && profile!=null) {
+            String lang=reviewLanguage.isEmpty()?Prefs.title(captureLanguage.display(profile.language)):Languages.label(reviewLanguage);
+            String span=DraftStats.duration(elapsedAudio);
+            info+="\n\nЯзык · "+lang+(span.isEmpty()?"":"\nЗапись · "+span);
+        }
+        panel.dialog(info,new String[]{"К тексту"},i->{});
+    }
+
     private void compare(){
         FinalText.Versions v=versions;
         if(v==null||!same()||!"review".equals(phase))return;
@@ -1465,18 +1834,33 @@ public final class VoiceIme extends InputMethodService implements Engine.Listene
         String[] fragments=selectedAlternatives();
         java.util.ArrayList<String> rows=new java.util.ArrayList<>();
         for(String part:fragments) rows.add("Только выделение · "+part);
-        String scope=fragments.length==0?"":"Весь текст · ";
+        PassDiff.Change next=adjacentChange(false), back=adjacentChange(true);
+        if(next!=null) {
+            rows.add("Выделить различие · "+next.number+" из "+next.total);
+            if(back!=null && back.number!=next.number)
+                rows.add("Предыдущее различие · "+back.number+" из "+back.total);
+        }
+        int whole=rows.size();
+        String scope=whole==0?"":manuallyEdited?"Заменить весь текст с правками · ":"Весь текст · ";
         for(int i=0;i<labels.size();i++)
             rows.add(scope+labels.get(i)+" · "+VersionExcerpt.preview(distinct,i,62));
-        String heading=manuallyEdited?"Заменить ручную правку?":"Выберите вариант";
-        panel.dialog(fragments.length==0?heading:"Что заменить?",rows.toArray(new String[0]),i->{
+        String heading=next!=null?"Сравнить текст":fragments.length>0?"Что заменить?":
+            manuallyEdited?"Заменить ручную правку?":"Выберите вариант";
+        int stats=rows.size();
+        rows.add("Сведения о тексте");
+        panel.dialog(heading,rows.toArray(new String[0]),i->{
             if(!reviewCurrent(host,v,previous,fixed,moving)) return;
+            if(i==stats) { showDraftStats(); return; }
             if(i<fragments.length) {
                 replaceReview(start,end,fragments[i]);
                 return;
             }
+            if(i<whole) {
+                selectChange(i==fragments.length?next:back);
+                return;
+            }
             ReviewEdits.State before=reviewState();
-            draft=distinct.get(i-fragments.length);preparedSelection=false;manuallyEdited=false;choosingVersion=true;
+            draft=distinct.get(i-whole);preparedSelection=false;manuallyEdited=false;choosingVersion=true;
             prepareReview();
             choosingVersion=false;
             reviewEdits.record(before,draft);
@@ -1531,18 +1915,17 @@ public final class VoiceIme extends InputMethodService implements Engine.Listene
     @Override
     public void state(String value) {
         if (same()) {
-            timing.phase(value);
+            if (retake == null) timing.phase(value);
             phase = value;
             render();
         }
     }
     @Override
     public void detected(String code) {
-        if (same() && Prefs.automatic(profile.language)
+        if (same() && Prefs.automatic(captureLanguage.display(profile.language))
             && Languages.supported(code)) {
             detected = code;
-            if (panel != null)
-                panel.language(profile!=null?profile.language:ModelRoute.language(this,ModelRoute.KEYBOARD), detected);
+            if (panel != null) showLanguage();
         }
     }
     @Override
@@ -1552,8 +1935,13 @@ public final class VoiceIme extends InputMethodService implements Engine.Listene
     }
     @Override
     public void level(float normalized, long elapsedMs) {
-        elapsedAudio=elapsedMs;
-        timing.audio(elapsedMs);
+        if (retake == null) {
+            elapsedAudio=elapsedMs;
+            timing.audio(elapsedMs);
+        } else if (same() && interactive() && !permitted()) {
+            action("cancel");
+            return;
+        }
         if (owner!=null && (!same() || !permitted() || !interactive())){clear(true);reset();return;}
         if (panel != null && same() && phase.equals("listening"))
             panel.level(normalized, elapsedMs);
@@ -1582,6 +1970,7 @@ public final class VoiceIme extends InputMethodService implements Engine.Listene
     public void result(String text) {
         holding = false;
         engine = null;
+        reviewLanguage=detected;
         detected = "";
         if (!same()) {
             clear(false);

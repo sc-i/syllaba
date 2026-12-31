@@ -38,9 +38,12 @@ final class AppearanceUpdate {
         if (color == before.accent) return after.accent;
         if (color == before.onAccent) return after.onAccent;
         if (color == before.danger) return after.danger;
+        if (color == before.warning) return after.warning;
+        if (color == before.focus) return after.focus;
         return color;
     }
     private int fill(int color) {
+        if (color == before.line) return after.line;
         if (color == before.background) return after.background;
         if (color == before.surface) return after.surface;
         if (color == before.alternate) return after.alternate;
@@ -63,6 +66,8 @@ final class AppearanceUpdate {
     }
 
     void repaint(View view) {
+        if (view instanceof android.widget.Switch sw && sw.getTag() instanceof String key
+                && key.startsWith("settings/switch/")) SettingsPage.styleSwitch(sw,after);
         if (view instanceof Button button) {
             ColorStateList tint = button.getBackgroundTintList();
             if (tint != null && !tint.isStateful())
@@ -83,6 +88,7 @@ final class AppearanceUpdate {
                 bar.setThumbTintList(ColorStateList.valueOf(after.accent));
         }
         if (view instanceof VoiceControlView mic) mic.updatePalette();
+        if (view instanceof SpeechProgressView rail) rail.tint(after.accent);
         if (view instanceof ProgressBar progress) progress.setProgressTintList(ColorStateList.valueOf(after.accent));
         if (view instanceof LiveTranscriptView live) {
             live.updatePalette();

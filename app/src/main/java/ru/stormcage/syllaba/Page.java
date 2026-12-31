@@ -73,7 +73,8 @@ abstract class Page extends Activity {
         body = column();
         int max = d(this instanceof MainActivity && getResources().getConfiguration().screenWidthDp >= 840 ? 1000 : 620);
         int width = Math.min(getResources().getDisplayMetrics().widthPixels, max);
-        body.setPadding(d(19), d(12), d(19), d(30));
+        int gutter = d(floating ? 16 : DictationPresentation.gutter(getResources().getConfiguration().screenWidthDp));
+        body.setPadding(gutter, d(12), gutter, d(24));
         scroll.addView(body, new FrameLayout.LayoutParams(floating ? FULL : width, WRAP, Gravity.CENTER_HORIZONTAL));
         if (Build.VERSION.SDK_INT >= 35 && !floating) {
             scroll.setOnApplyWindowInsetsListener((v, i) -> {
@@ -139,6 +140,16 @@ abstract class Page extends Activity {
         v.setFocusable(true);
         return v;
     }
+    /** Full-height actions can wrap instead of overriding the system type scale. */
+    TextView flowButton(String title, int bg, int fg, Runnable click) {
+        TextView v = button(title,bg,fg,click);
+        v.setAutoSizeTextTypeWithDefaults(TextView.AUTO_SIZE_TEXT_TYPE_NONE);
+        v.setSingleLine(false);
+        v.setEllipsize(null);
+        v.setTextSize(16);
+        v.setPadding(d(8),d(6),d(8),d(6));
+        return v;
+    }
     View glyph(String key, String desc, int fg, int bg, Runnable onClick) {
         View v = new Glyph(this, key, fg);
         v.setContentDescription(desc);
@@ -150,7 +161,7 @@ abstract class Page extends Activity {
     void toolbar(String title, boolean back) {
         LinearLayout bar = row();
         if (back) {
-            bar.addView(glyph("back", "Назад", ink, panelColor, this::finish), d(46), d(46));
+            bar.addView(glyph("back", "Назад", ink, panelColor, this::finish), d(48), d(48));
             spacer(bar, 14);
         } else {
             ImageView logo = new ImageView(this);
@@ -159,13 +170,15 @@ abstract class Page extends Activity {
             spacer(bar, 11);
         }
         TextView name = txt(title, back ? 24 : 26, ink, true);
-        name.setLetterSpacing(-.04f);
+        name.setLetterSpacing(-.02f);
+        if (Build.VERSION.SDK_INT >= 28) name.setAccessibilityHeading(true);
         grow(bar, name, WRAP);
         if (!back)
             bar.addView(glyph("tune", "Настройки", ink, panelColor,
                             () -> startActivity(new Intent(this, SettingsActivity.class))),
                 d(48), d(48));
-        add(body, bar, 54, 0);
+        bar.setMinimumHeight(d(56));
+        add(body, bar, WRAP, 0);
     }
     LinearLayout card(String title) {
         if (title != null)
@@ -178,7 +191,7 @@ abstract class Page extends Activity {
     }
     void divider(LinearLayout parent) {
         View line = new View(this);
-        line.setBackgroundColor(surfaceAlt(this));
+        line.setBackgroundColor(appearance.line);
         parent.addView(line, FULL, Math.max(1, d(.65f)));
     }
     LinearLayout entry(LinearLayout parent, String title, String desc, View trailing, Runnable click) {
@@ -188,7 +201,7 @@ abstract class Page extends Activity {
         LinearLayout words = column();
         add(words, txt(title, 16, ink, true), WRAP, 0);
         if (desc != null)
-            add(words, txt(desc, 13, sub, false), WRAP, 4);
+            add(words, txt(desc, 14, sub, false), WRAP, 4);
         grow(a, words, WRAP);
         if (trailing != null) {
             spacer(a, 9);
@@ -232,9 +245,14 @@ abstract class Page extends Activity {
                 .show();
         }
     }
+    DictationPresentation.Access micAccess() {
+        boolean granted = permission();
+        boolean asked = !granted && Prefs.option(this, "asked", false);
+        return DictationPresentation.access(granted, asked, asked
+            && !shouldShowRequestPermissionRationale(android.Manifest.permission.RECORD_AUDIO));
+    }
     void microphone() {
-        if (!permission() && Prefs.option(this, "asked", false)
-            && !shouldShowRequestPermissionRationale(android.Manifest.permission.RECORD_AUDIO)) {
+        if (micAccess() == DictationPresentation.Access.SETTINGS) {
             open(new Intent(
                 Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName())));
         } else {
@@ -260,8 +278,20 @@ abstract class Page extends Activity {
             setMinimumWidth(dp(c, 24));
             setMinimumHeight(dp(c, 24));
         }
+        @Override public CharSequence getAccessibilityClassName() {
+            return isClickable() ? Button.class.getName() : super.getAccessibilityClassName();
+        }
         @Override
         protected void onDraw(Canvas c) {
+            if (isFocused()) {
+                int color = p.getColor();
+                p.setColor(Appearance.current(getContext()).focus);
+                p.setStrokeWidth(dp(getContext(),3));
+                float edge = dp(getContext(),2), radius = dp(getContext(),16);
+                c.drawRoundRect(edge,edge,getWidth()-edge,getHeight()-edge,radius,radius,p);
+                p.setColor(color);
+                p.setStrokeWidth(1.9f);
+            }
             float s = Math.min(dp(getContext(), 24), Math.min(getWidth(), getHeight())) / 24f;
             c.translate(getWidth() / 2f - 12 * s, getHeight() / 2f - 12 * s);
             c.scale(s, s);
@@ -278,6 +308,14 @@ abstract class Page extends Activity {
                     c.drawLine(4, 12, 20, 12, p);
                     c.drawLine(4, 12, 11, 5, p);
                     c.drawLine(4, 12, 11, 19, p);
+                    break;
+                case "export":
+                    c.drawLine(12, 3, 12, 15, p);
+                    c.drawLine(7, 8, 12, 3, p);
+                    c.drawLine(12, 3, 17, 8, p);
+                    c.drawLine(4, 13, 4, 20, p);
+                    c.drawLine(4, 20, 20, 20, p);
+                    c.drawLine(20, 20, 20, 13, p);
                     break;
                 case "close":
                     c.drawLine(6, 6, 18, 18, p);

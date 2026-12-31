@@ -13,23 +13,66 @@ import android.widget.TextView;
 
 /** A self-contained, synthetic walkthrough of the same panel used by the IME. */
 public class PreviewActivity extends Activity {
-    private static final String BASE = "Встреча в пятницу\n\nОбсудить планы на следующую неделю и распределить задачи.";
-    private static final String RESULT = "Напомни отправить команде meeting notes после встречи.";
-    private static final String[] WORDS = {
-        "Напомни", "Напомни отправить", "Напомни отправить команде",
-        "Напомни отправить команде митинг", "Напомни отправить команде meeting",
-        "Напомни отправить команде meeting notes", "Напомни отправить команде meeting notes после встречи."
-    };
-    private static final int[] STABLE = {0, 7, 17, 25, 25, 33, 39};
+    private static final String BASE = "Планы на выходные";
     private final Handler handler = new Handler(Looper.getMainLooper());
     private DictationPanel panel;
-    private TextView note, description, repeat;
+    private Stage screen;
+    private TextView note;
     private String phase = "idle", current = "";
     private long elapsed, lastTick;
     private boolean running, resumed, inserted;
     private int shownIndex = -1;
     private final ReviewCaret.Range range=new ReviewCaret.Range();
     private boolean autoPaste;
+    private String language="auto";
+
+    // Keep only the example data across a configuration change. Never retain
+    // an Activity, a View, a callback, or a reference to the real editor.
+    static final class ExampleState {
+        String phase, current, language, note;
+        long elapsed;
+        int shownIndex, anchor, cursor;
+        boolean inserted, running, autoPaste;
+
+        void display(DictationPanel panel) {
+            panel.language(language,"");
+            panel.canUndo(inserted);
+            if ("idle".equals(phase)) {
+                panel.render("idle","","Пример без микрофона");
+            } else if ("review".equals(phase)) {
+                panel.stable(current.length());
+                panel.render("review",current,"Проверьте текст");
+                panel.reviewCursor(cursor,anchor);
+            } else {
+                panel.stable(shownIndex<0 ? 0 : PreviewPhrase.stable(shownIndex));
+                if ("refining".equals(phase)) {
+                    panel.render(phase,current,"");
+                    panel.progress("Повторное распознавание",Math.min(1f,elapsed/2400f));
+                } else {
+                    panel.render("listening",current,"Пример без микрофона");
+                    panel.level(0,elapsed);
+                    if ("paused".equals(phase)) panel.render("paused",current,"Пример без микрофона");
+                }
+            }
+        }
+    }
+
+    @Override public Object onRetainNonConfigurationInstance() {
+        if (isFinishing() || note==null) return null;
+        ExampleState saved=new ExampleState();
+        saved.phase=phase;
+        saved.current=current;
+        saved.language=language;
+        saved.note=note.getText().toString();
+        saved.elapsed=elapsed;
+        saved.shownIndex=shownIndex;
+        saved.anchor=range.anchor;
+        saved.cursor=range.cursor;
+        saved.inserted=inserted;
+        saved.running=running;
+        saved.autoPaste=autoPaste;
+        return saved;
+    }
 
     private final Runnable tick = new Runnable() {
         @Override public void run() {
@@ -38,17 +81,17 @@ public class PreviewActivity extends Activity {
             elapsed += Math.min(300, Math.max(0, now - lastTick));
             lastTick = now;
             if ("listening".equals(phase)) {
-                int index = Math.min(WORDS.length - 1, (int) (elapsed / 2200));
+                int index = PreviewPhrase.index(elapsed);
                 if (index != shownIndex) {
                     shownIndex = index;
-                    current = WORDS[index];
-                    panel.stable(Math.min(STABLE[index], current.length()));
+                    current = PreviewPhrase.draft(index);
+                    panel.stable(PreviewPhrase.stable(index));
                     panel.render("listening", current, "Пример без микрофона");
                 }
                 // A finite synthetic envelope, deliberately unrelated to microphone input.
                 float level = .15f + .27f * (float) Math.abs(Math.sin(elapsed / 370.0));
                 panel.level(level, elapsed);
-                if (elapsed >= WORDS.length * 2200L + 1500) refine(true);
+                if (elapsed >= PreviewPhrase.END_MS) refine(true);
             } else if ("refining".equals(phase)) {
                 panel.progress("Повторное распознавание",Math.min(1f,elapsed/2400f));
                 if (elapsed >= 2400) enterReview(autoPaste);
@@ -59,13 +102,94 @@ public class PreviewActivity extends Activity {
         }
     };
 
+    /** The same view tree is also measured without a window or microphone. */
+    static final class Stage extends LinearLayout {
+        final ScrollView viewport;
+        final DictationPanel panel;
+        final TextView note;
+        boolean revealPanel;
+
+        Stage(android.content.Context context,Appearance palette,Runnable close,Runnable restart,
+                java.util.function.Consumer<String> action) {
+            super(context);
+            setOrientation(VERTICAL);
+            setBackgroundColor(palette.background);
+            panel=new DictationPanel(context,action,true);
+            LinearLayout header = new LinearLayout(context);
+            header.setGravity(Gravity.CENTER_VERTICAL);
+            android.content.res.Configuration config = getResources().getConfiguration();
+            boolean shortTitle = config.screenWidthDp / Math.max(1f,config.fontScale) < 430;
+            int pad = Math.max(d(DictationPresentation.gutter(config.screenWidthDp)), d((config.screenWidthDp-640)/2));
+            header.setPadding(pad, d(8), pad, d(8));
+            View back = new Page.Glyph(context,"back",palette.ink);
+            back.setFocusable(true);
+            back.setBackground(Design.ripple(context,palette.surface,16));
+            back.setContentDescription("Назад");
+            back.setOnClickListener(v -> close.run());
+            header.addView(back, new LinearLayout.LayoutParams(d(48), d(48)));
+            TextView title = Design.label(context,shortTitle ? "Пример" : "Пример диктовки",shortTitle ? 16 : 20,palette.ink,true);
+            title.setPadding(d(8),0,d(4),0);
+            title.setMinHeight(d(48));
+            if (android.os.Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
+            header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+            TextView repeat = Design.label(context, "Заново", 14, palette.accent, true);
+            repeat.setBackground(Design.ripple(context,palette.alternate,14));
+            repeat.setFocusable(true);
+            repeat.setMinHeight(d(48));
+            repeat.setGravity(Gravity.CENTER);
+            repeat.setContentDescription("Повторить демонстрацию");
+            repeat.setOnClickListener(v -> restart.run());
+            header.addView(repeat, new LinearLayout.LayoutParams(d(config.fontScale > 1.5f ? 104 : 84), -2));
+            addView(header);
+
+            // The entire example can overflow in landscape or with large text.
+            // Leave Back and Repeat fixed, and keep the note and panel reachable
+            // in one scroll surface. Only move it on explicit (re)start or insert.
+            viewport = new ScrollView(context) {
+                @Override protected void onLayout(boolean changed, int l, int t, int r, int b) {
+                    super.onLayout(changed,l,t,r,b);
+                    if (!revealPanel || panel.getHeight()==0 || getHeight()==0) return;
+                    revealPanel=false;
+                    scrollTo(0,DictationPresentation.previewOffset(getHeight(),panel.getTop(),
+                        panel.getHeight(),d(48)+panel.getPaddingBottom()));
+                }
+            };
+            viewport.setFillViewport(true);
+            LinearLayout stage=new LinearLayout(context);
+            stage.setOrientation(LinearLayout.VERTICAL);
+            viewport.addView(stage);
+            LinearLayout content = new LinearLayout(context);
+            content.setOrientation(LinearLayout.VERTICAL);
+            boolean tight=config.screenWidthDp / Math.max(1f,config.fontScale)<250;
+            content.setPadding(pad, d(tight?4:8), pad, d(tight?4:16));
+            String explanation=tight ? "Микрофон выключен" : "Готовая фраза. Микрофон выключен.";
+            TextView description = Design.label(context, explanation, 14, palette.muted, false);
+            content.addView(description);
+            note = Design.label(context, BASE, 18, palette.ink, false);
+            note.setGravity(Gravity.TOP | Gravity.START);
+            note.setLineSpacing(d(5), 1f);
+            note.setPadding(d(18), d(tight?10:18), d(18), d(tight?10:18));
+            note.setBackground(Design.shape(Design.surface(context), 20, context));
+            LinearLayout.LayoutParams noteParams = new LinearLayout.LayoutParams(-1, -2);
+            noteParams.topMargin = d(12);
+            content.addView(note, noteParams);
+            note.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+            stage.addView(content, new LinearLayout.LayoutParams(-1, -2, 1));
+            addView(viewport, new LinearLayout.LayoutParams(-1, 0, 1));
+            stage.addView(panel, new LinearLayout.LayoutParams(-1, -2));
+        }
+
+        private int d(float n) { return Design.dp(getContext(),n); }
+    }
+
     @Override public void onCreate(Bundle state) {
         Appearance palette = Appearance.apply(this);
         super.onCreate(state);
         palette.bars(getWindow(),false);
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Design.background(this));
+        Stage root=new Stage(this,palette,this::finish,this::start,this::action);
+        screen=root;
+        note=root.note;
+        panel=root.panel;
         if (android.os.Build.VERSION.SDK_INT >= 35) {
             Appearance.Navigation navigation = new Appearance.Navigation();
             root.setOnApplyWindowInsetsListener((v,i) -> {
@@ -78,44 +202,6 @@ public class PreviewActivity extends Activity {
         }
         setContentView(root);
 
-        LinearLayout header = new LinearLayout(this);
-        header.setGravity(Gravity.CENTER_VERTICAL);
-        int pad = Math.max(d(16),(getResources().getDisplayMetrics().widthPixels-d(680))/2);
-        header.setPadding(pad, d(8), pad, d(8));
-        TextView back = Design.label(this, "‹", 32, Design.text(this), false);
-        back.setGravity(Gravity.CENTER);
-        back.setContentDescription("Назад");
-        back.setOnClickListener(v -> finish());
-        header.addView(back, new LinearLayout.LayoutParams(d(48), d(48)));
-        TextView title = Design.label(this, "Пример диктовки", 19, Design.text(this), true);
-        header.addView(title, new LinearLayout.LayoutParams(0, d(48), 1));
-        repeat = Design.label(this, "Повторить", 14, Design.accent(this), true);
-        repeat.setGravity(Gravity.CENTER);
-        repeat.setContentDescription("Повторить демонстрацию");
-        repeat.setOnClickListener(v -> start());
-        header.addView(repeat, new LinearLayout.LayoutParams(d(90), d(48)));
-        root.addView(header);
-
-        ScrollView scroll = new ScrollView(this);
-        scroll.setFillViewport(true);
-        scroll.setVerticalScrollBarEnabled(false);
-        LinearLayout content = new LinearLayout(this);
-        content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(pad, d(8), pad, d(16));
-        description = Design.label(this, "Пример заметки · демонстрация без записи", 13, Design.muted(this), false);
-        content.addView(description);
-        note = Design.label(this, BASE, 17, Design.text(this), false);
-        note.setGravity(Gravity.TOP | Gravity.START);
-        note.setLineSpacing(d(3), 1f);
-        note.setPadding(d(18), d(18), d(18), d(18));
-        note.setBackground(Design.shape(Design.surface(this), 20, this));
-        LinearLayout.LayoutParams noteParams = new LinearLayout.LayoutParams(-1, -2);
-        noteParams.topMargin = d(12);
-        content.addView(note, noteParams);
-        scroll.addView(content);
-        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
-
-        panel = new DictationPanel(this, this::action);
         panel.reviewSelection((source,displayed,anchor,caret)->{
             if(!resumed || panel!=source || !"review".equals(phase) || !current.equals(displayed)) return false;
             running=false;
@@ -124,20 +210,35 @@ public class PreviewActivity extends Activity {
             panel.reviewCursor(caret,anchor);
             return true;
         });
-        root.addView(panel, new LinearLayout.LayoutParams(-1, -2));
-        panel.language("auto", "");
-        panel.canUndo(false);
-        showIdle();
-        // Play once on entry; later runs always require an explicit action.
-        start();
+        if (getLastNonConfigurationInstance() instanceof ExampleState saved) {
+            phase=saved.phase;
+            current=saved.current;
+            language=saved.language;
+            elapsed=saved.elapsed;
+            shownIndex=saved.shownIndex;
+            inserted=saved.inserted;
+            autoPaste=saved.autoPaste;
+            running=saved.running;
+            range.restore(saved.anchor,saved.cursor);
+            note.setText(saved.note);
+            screen.revealPanel=!"idle".equals(phase);
+            saved.display(panel);
+        } else {
+            panel.language(language,"");
+            showIdle();
+            // Play once on entry. Rotating a paused or completed example
+            // must not start another demonstration.
+            start();
+        }
     }
-
-    private int d(float n) { return Design.dp(this, n); }
 
     private void start() {
         handler.removeCallbacks(tick);
         inserted = false;
+        panel.canUndo(false);
         note.setText(BASE);
+        screen.revealPanel=true;
+        screen.viewport.requestLayout();
         current = "";
         shownIndex = -1;
         phase = "listening";
@@ -160,7 +261,7 @@ public class PreviewActivity extends Activity {
     }
     private void enterReview(boolean completed) {
         phase = "review";
-        if (completed) current = RESULT;
+        current = PreviewPhrase.checked(current,completed);
         elapsed = 0;
         lastTick = SystemClock.uptimeMillis();
         panel.stable(current.length());
@@ -174,8 +275,11 @@ public class PreviewActivity extends Activity {
         handler.removeCallbacks(tick);
         running = false;
         inserted = true;
-        if (!current.isEmpty()) note.setText(BASE + "\n\n" + current);
-        else inserted = false;
+        if (!current.isEmpty()) {
+            note.setText(BASE + "\n\n" + current);
+            screen.revealPanel=false;
+            screen.viewport.scrollTo(0,0);
+        } else inserted = false;
         showIdle();
     }
 
@@ -215,7 +319,11 @@ public class PreviewActivity extends Activity {
             panel.reviewCursor(range.cursor,range.anchor);
             return;
         }
-        if (key.startsWith("choose:")) {panel.language(key.substring(7),""); return;}
+        if (key.startsWith("choose:")) {
+            language=key.substring(7);
+            panel.language(language,"");
+            return;
+        }
         switch (key) {
             case "start": case "holdStart":
                 if ("idle".equals(phase)) start();
