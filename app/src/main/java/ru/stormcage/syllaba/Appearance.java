@@ -13,15 +13,17 @@ import android.view.Window;
 
 /** A snapshot of one palette. Neither the system nor the editor hosting the IME is reconfigured. */
 final class Appearance extends LinePalette {
+    static final String ORBIT = "appearance.orbit";
+    final boolean orbit;
     static final String MODE = "appearance.mode";
     static final String[] MODES = {"Как в системе", "Светлая", "Тёмная"};
     static final String[][] BACKGROUNDS = {
-        {"Светло-серый", "Голубой", "Кремовый", "Линия"},
-        {"Графитовый", "Тёмно-синий", "Чёрный", "Линия"}
+        {"Светло-серый", "Голубой", "Кремовый", "Бумага"},
+        {"Графитовый", "Тёмно-синий", "Чёрный", "Ночь"}
     };
     static final String[][] INKS = {
-        {"Угольный", "Чернильный", "Шоколадный", "Линия"},
-        {"Белый", "Ледяной", "Ванильный", "Линия"}
+        {"Угольный", "Чернильный", "Шоколадный", "Графит"},
+        {"Белый", "Ледяной", "Ванильный", "Фарфор"}
     };
     static String key(boolean night, String choice) {
         return (night ? "appearance.night." : "appearance.day.") + choice;
@@ -60,7 +62,7 @@ final class Appearance extends LinePalette {
     static Appearance palette(Context c, boolean night) {
         int brand = primary(night);
         int color = Prefs.option(c, key(night,"system"), true) ? systemAccent(c, night, brand) : brand;
-        return new Appearance(night, choice(c,key(night,"background")), choice(c,key(night,"text")), color);
+        return new Appearance(night, choice(c,key(night,"background")), choice(c,key(night,"text")), color, Prefs.option(c,ORBIT,false));
     }
     private static int systemAccent(Context c, boolean night, int fallback) {
         if (Build.VERSION.SDK_INT >= 31) {
@@ -78,11 +80,16 @@ final class Appearance extends LinePalette {
     }
 
     Appearance(boolean night, int ground, int text, int color) {
+        this(night,ground,text,color,false);
+    }
+
+    private Appearance(boolean night, int ground, int text, int color, boolean orbit) {
         super(night,ground,text,color,LiveTranscriptView.REVEAL_PERCENT);
+        this.orbit = orbit;
     }
 
     boolean same(Appearance other) {
-        return night == other.night && background == other.background && ink == other.ink && accent == other.accent;
+        return orbit == other.orbit && night == other.night && background == other.background && ink == other.ink && accent == other.accent;
     }
     private static int style(boolean night) {
         return night ? R.style.SyllabaDark : R.style.SyllabaLight;

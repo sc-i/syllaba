@@ -165,11 +165,12 @@ abstract class Page extends Activity {
             spacer(bar, 14);
         } else {
             ImageView logo = new ImageView(this);
-            logo.setImageResource(android.R.drawable.ic_btn_speak_now);
+            logo.setImageResource(R.drawable.ic_syllaba);
             bar.addView(logo, d(39), d(39));
             spacer(bar, 11);
         }
         TextView name = txt(title, back ? 24 : 26, ink, true);
+        if (!back) name.setTypeface(Typeface.SERIF, Typeface.NORMAL);
         name.setLetterSpacing(-.02f);
         if (Build.VERSION.SDK_INT >= 28) name.setAccessibilityHeading(true);
         grow(bar, name, WRAP);
@@ -179,12 +180,13 @@ abstract class Page extends Activity {
                 d(48), d(48));
         bar.setMinimumHeight(d(56));
         add(body, bar, WRAP, 0);
+        if (!back) add(body,new VoiceArtwork.Rule(this),12,0);
     }
     LinearLayout card(String title) {
         if (title != null)
             add(body, txt(title, 20, ink, true), WRAP, 24);
         LinearLayout card = column();
-        card.setBackground(shape(panelColor, 24, this));
+        card.setBackground(shape(panelColor, 14, this));
         card.setPadding(d(16), d(6), d(16), d(6));
         add(body, card, WRAP, 12);
         return card;

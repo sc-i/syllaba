@@ -51,6 +51,9 @@ def render(items):
         elif v == '0.12.0':
             summary = 'На Android можно попробовать диктовку без микрофона и заменить слово голосом перед вставкой. APK подписан тестовым сертификатом Android Debug.'
             english = 'Try a sample without microphone access and replace a word by voice before inserting a message on Android. The APK uses an Android Debug test certificate.'
+        elif v == '0.13.0':
+            summary = 'Обновили панель диктовки и проверку смешанной речи. Если английское название пропало из фразы, Syllaba может ещё раз распознать этот фрагмент. APK подписан тестовым сертификатом Android Debug.'
+            english = 'A redesigned dictation panel and a second look at gaps in mixed-language speech where an English name may be missing. The APK uses an Android Debug test certificate.'
         date = escape((r.get('published_at') or '')[:10])
         cards.append(f'<article><h3><a href="{BASE}/tag/{tag}">Syllaba {v} ↗</a> <small>{date}</small></h3>'
                      f'<p data-en="{english}">{summary}</p><div class="downloads">{links}</div>'

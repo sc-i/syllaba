@@ -12,7 +12,7 @@ from urllib.parse import urlparse
 ROOT = Path(__file__).resolve().parent.parent
 SITE = ROOT / 'site'
 OUT = ROOT / 'build' / 'pages'
-FILES = ('index.html', 'style.css', 'app.js')
+FILES = ('index.html', 'style.css', 'app.js', 'syllaba.svg')
 
 class Links(HTMLParser):
     def __init__(self):
@@ -40,7 +40,7 @@ def main():
     latest, apk = latest_download(releases, 'Syllaba-{}.apk')
     linux_version, linux = latest_download(releases, 'syllaba-{}-linux-x86_64.tar.gz')
     mac_version, mac = latest_download(releases, 'syllaba-{}-macos-arm64.tar.gz')
-    debug = latest in ('0.11.0', '0.12.0')
+    debug = latest in ('0.11.0', '0.12.0', '0.13.0')
     catalog = (ROOT / 'app/src/main/java/ru/stormcage/syllaba/ModelCatalog.java').read_text(encoding='utf-8')
     packs = re.findall(r'new Languages\.Pack\(.*?, "([^"]+)"\)', catalog)
     builtin = next(p for p in packs if p == 'en,ru,uk')

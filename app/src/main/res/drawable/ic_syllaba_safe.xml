@@ -1,0 +1,4 @@
+<!-- 108 dp adaptive layer. Leave the outer 24 dp on each side clear. -->
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:drawable="@drawable/ic_syllaba_foreground"
+    android:inset="22.2222%" />

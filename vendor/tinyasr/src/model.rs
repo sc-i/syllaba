@@ -9,6 +9,7 @@
 
 use alloc::borrow::Cow;
 use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -1303,14 +1304,95 @@ impl IhCache {
 /// Most zero-duration tokens on one frame in TDT greedy before it is forced on (the server scorer's max_sym).
 const TDT_MAX_SYM: usize = 5;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SearchMode {
+    Live,
+    File,
+    ShortMixed { extended: bool },
+    #[cfg(feature = "c-api")]
+    IsolatedName,
+}
+
+impl SearchMode {
+    // When a short foreign term needs several pieces, keep its path in
+    // contention against blanks. Only the pruning order changes. Merging
+    // paths and picking the final text still use the original scores.
+    fn pruning_score(self, logp: f32, tokens: usize) -> f32 {
+        match self {
+            // Extra room for multi-piece spellings when a short mixed
+            // utterance has evidence beyond a single foreign word.
+            Self::ShortMixed { extended: true } => logp + 0.7 * tokens as f32,
+            Self::ShortMixed { extended: false } => logp + 0.4 * tokens as f32,
+            #[cfg(feature = "c-api")]
+            Self::IsolatedName => logp,
+            Self::Live | Self::File => logp,
+        }
+    }
+}
+
 /// One beam-search hypothesis: decoder state, total log-probability, tokens, context graph state.
 #[derive(Clone)]
 pub struct Hyp {
-    dec: Decoding,
+    // Branches share the decoder until a surviving token needs to advance it.
+    dec: Rc<Decoding>,
     logp: f32,
     toks: Vec<Token>,
     pending: bool, // TDT beam: the last token is not yet in `dec` (advanced only if the hypothesis survives pruning)
     ctx: u16,      // Aho-Corasick context biasing state (0 when unused)
+}
+
+// TDT can emit the same token from the same decoder at several durations.
+// Only the decoder transition is shared. Scores, frames and context bias
+// belong to the individual paths. Nothing outlives this search.
+const TDT_TRANSITIONS: usize = 24;
+
+#[derive(Default)]
+struct TdtSteps {
+    recent: alloc::collections::VecDeque<(Rc<Decoding>, u32, Rc<Decoding>)>,
+    missing: Vec<(usize, Rc<Decoding>)>,
+    ids: Vec<u32>,
+    ih: IhCache,
+}
+
+impl TdtSteps {
+    fn lookup(&self, parent: &Rc<Decoding>, id: u32) -> Option<Rc<Decoding>> {
+        self.recent.iter().rev()
+            .find(|(prev, token, _)| *token == id && Rc::ptr_eq(prev, parent))
+            .map(|(_, _, next)| next.clone())
+    }
+
+    fn advance<const LIMIT: usize>(&mut self, model: &Model, cur: &mut [Hyp]) {
+        self.ids.clear();
+        for (i, h) in cur.iter_mut().enumerate() {
+            if !h.pending {
+                continue;
+            }
+            let id = h.toks.last().unwrap().id;
+            if let Some(next) = self.lookup(&h.dec, id) {
+                h.dec = next;
+                h.pending = false;
+            } else {
+                self.missing.push((i, h.dec.clone()));
+                self.ids.push(id);
+            }
+        }
+        if self.missing.is_empty() {
+            return;
+        }
+        let mut decs: Vec<_> = cur.iter_mut().filter(|h| h.pending).map(|h| {
+            h.pending = false;
+            Rc::make_mut(&mut h.dec)
+        }).collect();
+        model.advance_batch(&mut decs, &self.ids, &mut self.ih);
+        for ((i, parent), &id) in self.missing.drain(..).zip(&self.ids) {
+            if LIMIT > 0 {
+                if self.recent.len() == LIMIT {
+                    self.recent.pop_front();
+                }
+                self.recent.push_back((parent, id, cur[i].dec.clone()));
+            }
+        }
+    }
 }
 
 struct DecConv2 {
@@ -1323,6 +1405,9 @@ struct DecConv2 {
 }
 
 pub struct Model {
+    // All sessions and full-context passes use the same fixed window,
+    // Fourier coefficients and mel weights. No audio is stored here.
+    fb: Fbank,
     head: Option<Head>,
     embed: Option<Embed>,
     stacks: Vec<Stack>,
@@ -1766,6 +1851,7 @@ impl Model {
         let head = Head::load(&mut w, enc_dim, dec_dim)?;
         let (vad_on, vad_off) = vad_thresholds(&w.text)?;
         Ok(Model {
+            fb: Fbank::new(),
             head,
             embed,
             stacks,
@@ -1839,8 +1925,10 @@ impl Model {
         r
     }
 
-    /// Full-context encoder output (frames at 25 Hz x 512) for fbank features (t x 80).
-    pub fn encode_full(&self, feats: &[f32], t: usize, lang: usize) -> (Vec<f32>, usize) {
+    // Full-context attention always sees every row. Only the local convolutions
+    // can be reused. Non-empty prefixes include three rows of left overlap in
+    // the new input so the first new ConvNeXt output has its entire window.
+    fn encode_full(&self, feats: &[f32], t: usize, lang: usize, prefix: &[f32]) -> (Vec<f32>, usize) {
         if let Some(z) = &self.zap {
             return z.encode(feats, t, &self.lang_vec[lang], 0, 0);
         }
@@ -1851,9 +1939,18 @@ impl Model {
         let (mut e, tc) = {
             // with ConvNeXt's 3 rows of zero context on each side
             let (rows, tc) = emb.convs(feats, t, 3);
-            let x = emb.convnext(&rows, tc + 6);
+            let skip = if prefix.is_empty() { 0 } else { 3 };
+            let x = emb.convnext(&rows[skip * FW * C3..], tc + 6 - skip);
             drop(rows);
-            (emb.finish(&x, tc), tc)
+            let tail = emb.finish(&x, tc - skip);
+            if prefix.is_empty() {
+                (tail, tc)
+            } else {
+                let mut all = Vec::with_capacity(prefix.len() + tail.len());
+                all.extend_from_slice(prefix);
+                all.extend_from_slice(&tail);
+                (all, prefix.len() / self.lang_vec[lang].len() + tc - skip)
+            }
         };
         let lv = &self.lang_vec[lang];
         e.chunks_exact_mut(lv.len()).for_each(|r| add(r, lv));
@@ -2091,6 +2188,43 @@ impl Model {
         y
     }
 
+    /// Relative Latin/Cyrillic acoustic evidence with a fixed, empty history.
+    /// Ignore blank, punctuation and numbers. This cannot produce transcript text.
+    #[cfg(feature = "c-api")]
+    pub(crate) fn script_margins(&self, enc: &[f32], t: usize, lang: usize) -> Option<Vec<f32>> {
+        let (out, ids) = self.joiner.out.get(lang)?;
+        let mut classes = Vec::new();
+        for (i, &id) in ids.iter().enumerate() {
+            let piece = self.pieces.get(id as usize)?;
+            let latin = piece.chars().any(|c| c.is_ascii_alphabetic());
+            let cyrillic = piece.chars().any(|c| matches!(c, 'А'..='я' | 'ё' | 'Ё'));
+            if id != 0 && latin != cyrillic {
+                classes.push((i, latin));
+            }
+        }
+        let ep = self.joiner.enc.apply(enc, t);
+        let dec = Decoding::new(self, lang);
+        let mut h = vec![0.0; self.joiner.enc.n()];
+        let mut margins = Vec::with_capacity(t);
+        for e in ep.chunks_exact(h.len()) {
+            for ((v, x), y) in h.iter_mut().zip(e).zip(&dec.out) {
+                *v = tanh(x + y);
+            }
+            let logits = out.apply(&h, 1);
+            let mut top = [f32::NEG_INFINITY; 2];
+            for &(i, latin) in &classes {
+                let peak = &mut top[latin as usize];
+                *peak = peak.max(logits[i]);
+            }
+            let delta = top[1] - top[0];
+            if !delta.is_finite() {
+                return None;
+            }
+            margins.push(delta.clamp(-10.0, 5.0));
+        }
+        Some(margins)
+    }
+
     /// Greedy RNN-T over encoder frames, continuing from `dec`.
     fn greedy(&self, enc: &[f32], t: usize, lang: usize, dec: &mut Decoding, frame0: u32) -> Vec<Token> {
         self.ensure_lang(dec, lang);
@@ -2122,9 +2256,11 @@ impl Model {
     }
 
     /// Build a per-language context biasing graph from raw prioritized text sources `(text, weight)`.
-    pub fn build_context(&self, lang: usize, sources: &[(&str, f32)], score: f32) -> Option<crate::context::ContextGraph> {
+    pub fn build_context(
+        &self, lang: usize, sources: &[(&str, f32)], score: f32, observed: &[&str],
+    ) -> Option<crate::context::ContextGraph> {
         let (_, ids) = self.joiner.out.get(lang)?;
-        crate::context::ContextGraph::from_sources(&self.pieces, ids, sources, score)
+        crate::context::ContextGraph::from_sources(&self.pieces, ids, sources, score, observed)
     }
 
     /// Build a per-language context biasing graph from explicit hotword phrases.
@@ -2147,7 +2283,7 @@ impl Model {
         ctx: Option<&crate::context::ContextGraph>,
     ) {
         for h in hyps.iter_mut() {
-            self.ensure_lang(&mut h.dec, lang);
+            self.ensure_lang(Rc::make_mut(&mut h.dec), lang);
         }
         let ep = self.joiner.enc.apply(enc, t);
         let mut ihc = IhCache::default();
@@ -2157,7 +2293,7 @@ impl Model {
         for i in 0..t {
             cand.clear();
             let nh = hyps.len();
-            let hrows = self.joint_rows(&ep, i, &hyps.iter().map(|h| &h.dec).collect::<Vec<_>>());
+            let hrows = self.joint_rows(&ep, i, &hyps.iter().map(|h| h.dec.as_ref()).collect::<Vec<_>>());
             let lg = out.apply(&hrows, nh);
             let vn = lg.len() / nh;
             for (hi, hy) in hyps.iter().enumerate() {
@@ -2203,23 +2339,24 @@ impl Model {
             }
             pend.clear();
             pend.extend(next.iter().filter(|h| h.pending).map(|h| h.toks.last().unwrap().id));
-            let mut decs: Vec<&mut Decoding> = next.iter_mut().filter(|h| h.pending).map(|h| { h.pending = false; &mut h.dec }).collect();
+            let mut decs: Vec<&mut Decoding> = next.iter_mut().filter(|h| h.pending).map(|h| { h.pending = false; Rc::make_mut(&mut h.dec) }).collect();
             self.advance_batch(&mut decs, &pend, &mut ihc);
             *hyps = next;
         }
     }
 
-    fn beam_tdt(
+    fn beam_tdt<const LIMIT: usize>(
         &self,
         dur: &Linear,
         enc: &[f32],
         t: usize,
         lang: usize,
         beam: usize,
+        mode: SearchMode,
         ctx: Option<&crate::context::ContextGraph>,
     ) -> Vec<Token> {
         let ep = self.joiner.enc.apply(enc, t);
-        let mut ihc = IhCache::default();
+        let mut steps = TdtSteps::default();
         let (out, ids) = &self.joiner.out[lang];
         let lsm_into = |v: &[f32], dst: &mut Vec<f32>| {
             let m = v.iter().cloned().fold(f32::MIN, f32::max);
@@ -2227,6 +2364,7 @@ impl Model {
             dst.clear();
             dst.extend(v.iter().map(|x| x - lse));
         };
+        let rank = |h: &Hyp| mode.pruning_score(h.logp, h.toks.len());
         let same = |a: &Hyp, b: &Hyp| a.toks.len() == b.toks.len() && a.toks.iter().zip(&b.toks).all(|(x, y)| x.id == y.id);
         // merge `hy` into `list` (log-add on equal text)
         let push = |list: &mut Vec<Hyp>, hy: Hyp| {
@@ -2244,7 +2382,6 @@ impl Model {
         }
         let mut lt: Vec<f32> = Vec::new();
         let mut ld: Vec<f32> = Vec::new();
-        let mut pend: Vec<u32> = Vec::with_capacity(beam);
         let mut top: Vec<(f32, usize)> = Vec::with_capacity(beam + 1);
         let mut cand: Vec<(f32, usize, usize)> = Vec::with_capacity(beam + 1);
         buckets[0] = self.start_beam(lang);
@@ -2258,22 +2395,17 @@ impl Model {
                 for j in 0..keep {
                     let mut best = j;
                     for m in j + 1..cur.len() {
-                        if cur[m].logp.total_cmp(&cur[best].logp).is_gt() {
+                        if rank(&cur[m]).total_cmp(&rank(&cur[best])).is_gt() {
                             best = m;
                         }
                     }
                     cur.swap(j, best);
                 }
                 cur.truncate(keep);
-                {  // decoder step for the survivors only, as one batch
-                    pend.clear();
-                    pend.extend(cur.iter().filter(|h| h.pending).map(|h| h.toks.last().unwrap().id));
-                    let mut decs: Vec<&mut Decoding> = cur.iter_mut().filter(|h| h.pending).map(|h| { h.pending = false; &mut h.dec }).collect();
-                    self.advance_batch(&mut decs, &pend, &mut ihc);
-                }
+                steps.advance::<LIMIT>(self, &mut cur);
                 let mut stay: Vec<Hyp> = Vec::new(); // zero-duration tokens: same frame, next round
                 let nh = cur.len();
-                let hrows = self.joint_rows(&ep, i, &cur.iter().map(|h| &h.dec).collect::<Vec<_>>());
+                let hrows = self.joint_rows(&ep, i, &cur.iter().map(|h| h.dec.as_ref()).collect::<Vec<_>>());
                 let lgall = out.apply(&hrows, nh);
                 let ldall = dur.apply(&hrows, nh);
                 let (vn, dn) = (lgall.len() / nh, ldall.len() / nh);
@@ -2339,7 +2471,7 @@ impl Model {
             for mut hy in cur {  // still on this frame after TDT_MAX_SYM zero-duration rounds: forced on by one frame
                 if hy.pending {
                     let id = hy.toks.last().map(|x| x.id).unwrap_or(0);
-                    self.advance(&mut hy.dec, id);
+                    self.advance(Rc::make_mut(&mut hy.dec), id);
                     hy.pending = false;
                 }
                 if i + 1 >= t { push(&mut done, hy) } else { push(&mut buckets[i + 1], hy) }
@@ -2350,15 +2482,27 @@ impl Model {
                 h.logp += cg.finalize(h.ctx);
             }
         }
-        Model::best(&done)
+        Model::best(&done, mode)
     }
 
     fn start_beam(&self, lang: usize) -> Vec<Hyp> {
-        vec![Hyp { dec: Decoding::new(self, lang), logp: 0.0, toks: Vec::new(), pending: false, ctx: 0 }]
+        vec![Hyp { dec: Rc::new(Decoding::new(self, lang)), logp: 0.0, toks: Vec::new(), pending: false, ctx: 0 }]
     }
 
-    fn best(hyps: &[Hyp]) -> Vec<Token> {
-        hyps.iter().max_by(|a, b| a.logp.total_cmp(&b.logp)).map(|h| h.toks.clone()).unwrap_or_default()
+    fn best(hyps: &[Hyp], _mode: SearchMode) -> Vec<Token> {
+        let rank = |a: &&Hyp, b: &&Hyp| a.logp.total_cmp(&b.logp);
+        let Some(best) = hyps.iter().max_by(rank) else { return Vec::new() };
+        // A short isolated name can narrowly lose to the empty path. Its
+        // caller must also verify a nonempty hypothesis by greedy decoding.
+        #[cfg(feature = "c-api")]
+        if _mode == SearchMode::IsolatedName && crate::text::blank(&best.toks) {
+            if let Some(alt) = hyps.iter().filter(|h| !crate::text::blank(&h.toks)).max_by(rank) {
+                if alt.logp + 1.5 >= best.logp {
+                    return alt.toks.clone();
+                }
+            }
+        }
+        best.toks.clone()
     }
 
     /// TDT greedy (tdt_decode.py): after a token or blank the frame pointer moves on by the predicted duration (a blank
@@ -2403,13 +2547,11 @@ impl Model {
 
 
     /// Second pass: full-context transcription of a finished segment (16 kHz); beam > 1: beam search of that width
-    /// (RNN-T: modified_beam_search; TDT: over tokens and durations), else greedy. `serial_dec`: the search runs on
-    /// this thread alone (the encoder still on all): its steps are small, and the other threads sleep through it
-    /// instead of spinning between them (live re-decodes on a phone: ~10% fewer cycles, words ~7 ms later). The same
-    /// results either way.
-    pub fn full(&self, audio: &[f32], lang: usize, beam: usize, serial_dec: bool, ctx: Option<&crate::context::ContextGraph>) -> Vec<Token> {
+    /// (RNN-T: modified_beam_search; TDT: over tokens and durations), else greedy. Live searches run on this
+    /// thread alone (the encoder still on all) so the workers sleep through the smaller decoder steps.
+    pub fn full(&self, audio: &[f32], lang: usize, beam: usize, mode: SearchMode, ctx: Option<&crate::context::ContextGraph>) -> Vec<Token> {
         match self.encode_audio(audio, lang) {
-            Some((enc, te)) => self.search(&enc, te, lang, beam, serial_dec, ctx),
+            Some((enc, te)) => self.search(&enc, te, lang, beam, mode, ctx),
             None => Vec::new(),
         }
     }
@@ -2420,16 +2562,37 @@ impl Model {
         if t < 16 {
             return None;
         }
-        let feats = Fbank::new().frames(audio, 0, t);
-        Some(self.encode_full(&feats, t, lang))
+        let feats = self.fb.frames(audio, 0, t);
+        Some(self.encode_full(&feats, t, lang, &[]))
+    }
+
+    // Only for the original sample timeline starting at zero, optionally
+    // followed by silence. Shifted or compressed input must use encode_audio.
+    pub(crate) fn encode_prefix(&self, audio: &[f32], lang: usize, front: &[f32]) -> Option<(Vec<f32>, usize)> {
+        if front.is_empty() {
+            return self.encode_audio(audio, lang);
+        }
+        let d = self.lang_vec[lang].len();
+        let t = Fbank::num_frames(audio.len());
+        // Row j reads mel frames through 2*j+14. Keep a full-size tail
+        // projection to avoid switching to small-matrix rounding at the seam.
+        let ready = Fbank::num_ready(audio.len()).saturating_sub(13) / 2;
+        let rows = t.saturating_sub(7) / 2;
+        let known = (front.len() / d).min(ready).min(rows.saturating_sub(20)) / 8 * 8;
+        if known == 0 {
+            return self.encode_audio(audio, lang);
+        }
+        let start = 2 * (known - 3);
+        let feats = self.fb.frames(audio, start, t);
+        Some(self.encode_full(&feats, t - start, lang, &front[..known * d]))
     }
 
     /// The decoding of an encoder output (`te` frames): beam search, or greedy for `beam` 1.
-    pub fn search(&self, enc: &[f32], te: usize, lang: usize, beam: usize, serial_dec: bool, ctx: Option<&crate::context::ContextGraph>) -> Vec<Token> {
+    pub fn search(&self, enc: &[f32], te: usize, lang: usize, beam: usize, mode: SearchMode, ctx: Option<&crate::context::ContextGraph>) -> Vec<Token> {
         let search = || {
             if beam > 1 {
                 if let Some(dur) = &self.dur {
-                    return self.beam_tdt(dur, enc, te, lang, beam, ctx);
+                    return self.beam_tdt::<TDT_TRANSITIONS>(dur, enc, te, lang, beam, mode, ctx);
                 }
                 let mut hyps = self.start_beam(lang);
                 self.beam_rnnt(enc, te, lang, &mut hyps, 0, beam, ctx);
@@ -2438,12 +2601,12 @@ impl Model {
                         h.logp += cg.finalize(h.ctx);
                     }
                 }
-                return Model::best(&hyps);
+                return Model::best(&hyps, mode);
             }
             let mut dec = Decoding::new(self, lang);
             self.greedy(enc, te, lang, &mut dec, 0)
         };
-        if serial_dec { crate::par::serial(search) } else { search() }
+        if mode == SearchMode::Live { crate::par::serial(search) } else { search() }
     }
 
     /// Second pass + P(the speaker has finished) from the end-of-turn head (None if the file has no head): the last
@@ -2493,8 +2656,8 @@ impl Model {
         self.head.is_some()
     }
 
-    pub fn stream(&self, lang: usize) -> Stream<'_> {
-        Stream::new(self, lang)
+    pub fn stream(&self, lang: usize, reuse: bool) -> Stream<'_> {
+        Stream::new(self, lang, reuse)
     }
 
 }
@@ -2526,12 +2689,15 @@ impl Decoding {
 
 // ---------------------------------------------------------------------------------------------- streaming
 
+// Up to 384 KiB per live session. Drop the prefix once the recording's
+// original start is no longer available to the full pass.
+const MAX_FRONT_VALUES: usize = 96 * 1024;
+
 /// Feature frames per chunk window and per step: 2 * chunk + 13 (7 for the convolutions, 6 for ConvNeXt), and
 /// 2 * chunk.
 pub struct Stream<'m> {
     m: &'m Model,
     lang: usize,
-    fb: Fbank,
     audio: Vec<f32>, // samples from `audio0` on (what the next feature frames read)
     audio0: usize,
     feats: Vec<f32>, // feature frames from `feat0` on (what the next chunks read)
@@ -2539,10 +2705,10 @@ pub struct Stream<'m> {
     nfeat: usize, // feature frames computed so far
     chunks: usize,
     embed_cache: Vec<f32>, // 3 x 19 x 128
+    front: Option<Vec<f32>>, // contiguous embedding prefix, before language conditioning
     states: Vec<Vec<LayerState>>,
     processed: usize, // 50 Hz frames through the encoder
     dec: Decoding,
-    finished: bool,
     /// Encoder output of every chunk so far (frames x 512), kept when `keep_enc` is set (tests).
     pub keep_enc: bool,
     pub enc: Vec<f32>,
@@ -2550,7 +2716,7 @@ pub struct Stream<'m> {
 }
 
 impl<'m> Stream<'m> {
-    fn new(m: &'m Model, lang: usize) -> Stream<'m> {
+    fn new(m: &'m Model, lang: usize, reuse: bool) -> Stream<'m> {
         let states = m
             .stacks
             .iter()
@@ -2572,7 +2738,6 @@ impl<'m> Stream<'m> {
         Stream {
             m,
             lang,
-            fb: Fbank::new(),
             audio: Vec::new(),
             audio0: 0,
             feats: Vec::new(),
@@ -2580,27 +2745,74 @@ impl<'m> Stream<'m> {
             nfeat: 0,
             chunks: 0,
             embed_cache: vec![0.0; 3 * FW * C3],
+            front: (reuse && m.zap.is_none() && m.chunk == 16).then(Vec::new),
             states,
             processed: 0,
             dec: Decoding::new(m, lang),
-            finished: false,
             keep_enc: false,
             enc: Vec::new(),
             zap_feats: Vec::new(),
         }
     }
 
+    pub(crate) fn release_prefix(&mut self) {
+        self.front = None;
+    }
+
+    pub(crate) fn take_prefix(&mut self) -> Vec<f32> {
+        self.front.take().unwrap_or_default()
+    }
+
+    pub(crate) fn encode_origin(&self, audio: &[f32]) -> Option<(Vec<f32>, usize)> {
+        self.m.encode_prefix(audio, self.lang, self.front.as_deref().unwrap_or_default())
+    }
+
     pub fn window(&self) -> usize {
         2 * self.m.chunk + 13
+    }
+
+    #[cfg(feature = "c-api")]
+    pub(crate) fn has_replay_input(&self, samples: usize) -> bool {
+        let d = self.m.lang_vec[self.lang].len();
+        self.chunks > 0 && self.audio0 + self.audio.len() == samples
+            && self.front.as_ref().is_some_and(|x| x.len() == self.chunks * self.m.chunk * d)
+    }
+
+    // The calling session has verified the entire waveform and the model.
+    // Reveal only complete windows as their last sample becomes available.
+    // Attention, language conditioning and token history all start afresh.
+    pub(crate) fn replay_through(&mut self, source: &Self, samples: usize) -> Vec<Token> {
+        let mut out = Vec::new();
+        let ready = Fbank::num_ready(samples);
+        let step = self.m.chunk;
+        let width = step * self.m.lang_vec[self.lang].len();
+        let front = source.front.as_deref().unwrap_or_default();
+        while self.chunks * 2 * step + self.window() <= ready {
+            let start = self.chunks * width;
+            out.extend(self.decode_chunk(front[start..start + width].to_vec(), step));
+            self.chunks += 1;
+        }
+        if samples == source.audio0 + source.audio.len() {
+            // Resume on the next live block, including overlap and any
+            // unfinished feature window. No decoder state is copied.
+            debug_assert_eq!(self.chunks, source.chunks);
+            self.audio.clone_from(&source.audio);
+            self.audio0 = source.audio0;
+            self.feats.clone_from(&source.feats);
+            self.feat0 = source.feat0;
+            self.nfeat = source.nfeat;
+            self.embed_cache.clone_from(&source.embed_cache);
+        }
+        out
     }
 
     /// Feed 16 kHz audio; returns the tokens decoded from the chunks it completed.
     pub fn accept(&mut self, x: &[f32]) -> Vec<Token> {
         self.audio.extend_from_slice(x);
         let n = self.audio0 + self.audio.len();
-        let ready = if self.finished { Fbank::num_frames(n) } else { Fbank::num_ready(n) };
+        let ready = Fbank::num_ready(n);
         if ready > self.nfeat {
-            let f = self.fb.frames_at(&self.audio, self.audio0, self.nfeat, ready);
+            let f = self.m.fb.frames_at(&self.audio, self.audio0, self.nfeat, ready);
             self.feats.extend_from_slice(&f);
             self.nfeat = ready;
         }
@@ -2608,8 +2820,11 @@ impl<'m> Stream<'m> {
         let (win, step) = (self.window(), 2 * self.m.chunk);
         while self.chunks * step + win <= self.nfeat {
             let s = self.chunks * step - self.feat0;
-            let t = self.chunk(&self.feats[s * BINS..(s + win) * BINS].to_vec());
-            out.extend(t);
+            // The encoder updates its own state but only reads this
+            // window. Move the Vec handle instead of copying its samples.
+            let feats = core::mem::take(&mut self.feats);
+            out.extend(self.chunk(&feats[s * BINS..(s + win) * BINS]));
+            self.feats = feats;
             self.chunks += 1;
         }
         // keep only what the next frames and chunks read: memory stays flat however long the stream runs
@@ -2623,15 +2838,6 @@ impl<'m> Stream<'m> {
             self.audio.drain(..a0 - self.audio0);
             self.audio0 = a0;
         }
-        out
-    }
-
-    /// End of input: pad with silence so the last audio goes through (like sherpa-onnx's tail padding).
-    pub fn finish(&mut self) -> Vec<Token> {
-        let pad = vec![0.0; (self.window() * 160).max(16000)];
-        let mut out = self.accept(&pad);
-        self.finished = true;
-        out.extend(self.accept(&[]));
         out
     }
 
@@ -2678,7 +2884,17 @@ impl<'m> Stream<'m> {
         // cache (3 rows) + 35 new rows: the 7x7 time context comes from the window itself (13 frames overlap)
         let y = emb.convnext(&rows, tc + 3);
         self.embed_cache = rows[t * row..(t + 3) * row].to_vec();
-        let mut e = emb.finish(&y, t);
+        self.decode_chunk(emb.finish(&y, t), t)
+    }
+
+    fn decode_chunk(&mut self, mut e: Vec<f32>, t: usize) -> Vec<Token> {
+        let m = self.m;
+        if let Some(front) = &mut self.front {
+            if front.len() + e.len() <= MAX_FRONT_VALUES {
+                front.reserve_exact(e.len());
+                front.extend_from_slice(&e);
+            }
+        }
         let lv = &m.lang_vec[self.lang];
         e.chunks_exact_mut(lv.len()).for_each(|r| add(r, lv));
         let left = m.left;
@@ -2718,6 +2934,146 @@ mod tests {
 
     fn map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
         pairs.iter().map(|&(k, v)| (k.into(), v.into())).collect()
+    }
+
+    #[cfg(feature = "c-api")]
+    #[test]
+    fn only_a_near_tie_with_silence_can_recover_an_isolated_name() {
+        let dec = Rc::new(Decoding {
+            ctx: vec![0], out: vec![], h: vec![], c: vec![], lang: 0, skip: 0, run: 0,
+        });
+        let path = |id, logp| Hyp {
+            dec: dec.clone(), logp, toks: vec![Token { id, frame: 2, logp }], pending: false, ctx: 0,
+        };
+        let empty = path(crate::text::EOU_TOKEN, -0.5);
+        let mut paths = [empty, path(19, -1.5)];
+        for mode in [SearchMode::File, SearchMode::Live, SearchMode::ShortMixed { extended: true }] {
+            assert!(crate::text::blank(&Model::best(&paths, mode)));
+        }
+        let mode = SearchMode::IsolatedName;
+        assert_eq!(Model::best(&paths, mode)[0].id, 19);
+        paths[1].logp = -3.0;
+        assert!(crate::text::blank(&Model::best(&paths, mode)));
+        paths[0] = path(21, -2.5);
+        assert_eq!(Model::best(&paths, mode)[0].id, 21);
+        assert!(Model::best(&[], mode).is_empty());
+    }
+
+    #[test]
+    fn decoder_transition_requires_same_parent_and_token() {
+        let start = Rc::new(Decoding {
+            ctx: vec![0], out: vec![], h: vec![], c: vec![], lang: 0, skip: 0, run: 0,
+        });
+        let mut steps = TdtSteps::default();
+        let mut child = start.clone();
+        Rc::make_mut(&mut child).ctx.push(5);
+        steps.recent.push_back((start.clone(), 5, child));
+        assert!(steps.lookup(&start, 7).is_none());
+        let other = Rc::new((*start).clone());
+        assert!(steps.lookup(&other, 5).is_none());
+        let mut branch = steps.lookup(&start, 5).unwrap();
+        Rc::make_mut(&mut branch).ctx.push(7);
+        assert_eq!(steps.lookup(&start, 5).unwrap().ctx, [0, 5]);
+        assert_eq!(start.ctx, [0]);
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    #[ignore = "set SYLLABA_MODELS and SYLLABA_TEST_PCM to synthetic 16 kHz mono PCM16"]
+    fn tdt_reuse_preserves_tokens_frames_and_scores() {
+        let root = std::path::PathBuf::from(std::env::var_os("SYLLABA_MODELS").unwrap());
+        let mut m = crate::Models::load_file(root.join("en-ru-uk.tzf"), root.join("silero_vad.onnx")).unwrap();
+        m.set_threads(2);
+        let pcm = std::fs::read(std::env::var_os("SYLLABA_TEST_PCM").unwrap()).unwrap();
+        assert!(!pcm.is_empty() && pcm.len() % 2 == 0);
+        let x: Vec<_> = pcm.chunks_exact(2)
+            .map(|pair| i16::from_le_bytes([pair[0], pair[1]]) as f32 / 32768.0)
+            .collect();
+        m.with_threads(|| {
+            let model = &m.asr;
+            let dur = model.dur.as_ref().unwrap();
+            let lang = model.langs.iter().position(|l| l.code == "ru").unwrap();
+            let (enc, t) = model.encode_audio(&x, lang).unwrap();
+            let graph = model.build_context_phrases(lang, &["Android Studio", "GitHub"], 1.0).unwrap();
+            for (mode, width, ctx) in [
+                (SearchMode::Live, 4, None),
+                (SearchMode::File, 2, None),
+                (SearchMode::File, 8, Some(&graph)),
+                (SearchMode::ShortMixed { extended: false }, 4, Some(&graph)),
+                (SearchMode::ShortMixed { extended: true }, 4, Some(&graph)),
+                (SearchMode::ShortMixed { extended: true }, 4, None),
+            ] {
+                let compare = || {
+                    let a = model.beam_tdt::<0>(dur, &enc, t, lang, width, mode, ctx);
+                    let b = model.beam_tdt::<TDT_TRANSITIONS>(dur, &enc, t, lang, width, mode, ctx);
+                    let bits = |v: &Token| (v.id, v.frame, v.logp.to_bits());
+                    assert!(a.iter().map(bits).eq(b.iter().map(bits)));
+                };
+                if mode == SearchMode::Live { crate::par::serial(compare) } else { compare() }
+            }
+        });
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    #[ignore = "set SYLLABA_MODELS and SYLLABA_TEST_PCM to synthetic 16 kHz mono PCM16"]
+    fn stream_front_matches_fresh_encoder() {
+        let root = std::path::PathBuf::from(std::env::var_os("SYLLABA_MODELS").unwrap());
+        let mut m = crate::Models::load_file(root.join("en-ru-uk.tzf"), root.join("silero_vad.onnx")).unwrap();
+        m.set_threads(2);
+        let pcm = std::fs::read(std::env::var_os("SYLLABA_TEST_PCM").unwrap()).unwrap();
+        assert!(pcm.len() >= 20480 && pcm.len() % 2 == 0);
+        let x: Vec<_> = pcm.chunks_exact(2)
+            .map(|pair| i16::from_le_bytes([pair[0], pair[1]]) as f32 / 32768.0)
+            .collect();
+        m.with_threads(|| {
+            let model = &m.asr;
+            let lang = model.langs.iter().position(|l| l.code == "ru").unwrap();
+            let mut s = model.stream(lang, true);
+            let mut pos = 0;
+            let check = |s: &Stream, audio: &[f32]| {
+                let (full, t) = model.encode_audio(audio, lang).unwrap();
+                let (used, u) = s.encode_origin(audio).unwrap();
+                assert_eq!(t, u);
+                assert!(full.iter().map(|x| x.to_bits()).eq(used.iter().map(|x| x.to_bits())),
+                    "encoder mismatch at {} samples", audio.len());
+            };
+            for n in [10240, 12801, 20480, 30959, 51200, x.len()] {
+                if n > x.len() || n <= pos { continue; }
+                for block in x[pos..n].chunks(937) {
+                    s.accept(block);
+                }
+                pos = n;
+                let prefix = s.front.as_ref().unwrap();
+                assert!(!prefix.is_empty() && prefix.len() <= MAX_FRONT_VALUES);
+                check(&s, &x[..n]);
+                let mut padded = x[..n].to_vec();
+                padded.resize(n + if n == 10240 { 5120 } else { crate::session::TAIL }, 0.0);
+                check(&s, &padded);
+            }
+            // The file pass can stop at an earlier pause with the live
+            // prefix already extending past its acoustic lookahead.
+            for end in [9759, 10240, 17599, 19968, 24241, 33760, 42687, 61760] {
+                if end < x.len() { check(&s, &x[..end]); }
+            }
+            s.release_prefix();
+            assert!(s.front.is_none());
+            check(&s, &x);
+        });
+    }
+
+    #[test]
+    fn only_mixed_pruning_can_prefer_a_longer_path() {
+        for mode in [SearchMode::Live, SearchMode::File] {
+            assert_eq!(mode.pruning_score(-4.0, 10), -4.0);
+        }
+        let mode = SearchMode::ShortMixed { extended: false };
+        let observed = SearchMode::ShortMixed { extended: true };
+        assert!(mode.pruning_score(-5.0, 10) < mode.pruning_score(-3.0, 6));
+        assert!(observed.pruning_score(-5.0, 10) > observed.pruning_score(-3.0, 6));
+        assert!(observed.pruning_score(-8.0, 10) < observed.pruning_score(-3.0, 6));
+        assert!(mode.pruning_score(-4.0, 10) > mode.pruning_score(-3.0, 6));
+        assert!(mode.pruning_score(-8.0, 10) < mode.pruning_score(-3.0, 6));
     }
 
     #[test]

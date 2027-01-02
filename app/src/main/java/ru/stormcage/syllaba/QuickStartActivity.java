@@ -62,15 +62,23 @@ public final class QuickStartActivity extends DictationSettingsPage {
         if (step>0) bar.addView(glyph("back","Назад",ink,panelColor,()->move(step-1)),d(48),d(48));
         else {
             ImageView logo=new ImageView(this);
-            logo.setImageResource(android.R.drawable.ic_btn_speak_now);
+            logo.setImageResource(R.drawable.ic_syllaba);
             bar.addView(logo,d(40),d(40));
         }
         spacer(bar,10);
-        grow(bar,txt("Шаг "+(step+1)+" из 3",14,sub,true),WRAP);
+        TextView position=txt("Шаг "+(step+1)+" из 3",14,sub,true);
         TextView skip=flowButton("Пропустить",Color.TRANSPARENT,accentColor,this::finish);
         skip.setTag("setup/skip");
+        // Measure the actual system typeface. A font scale threshold alone misses
+        // narrow windows and the non-linear scaling of large text on Android 14+.
+        position.measure(0,0);
+        skip.measure(0,0);
+        int room=body.getLayoutParams().width-body.getPaddingLeft()-body.getPaddingRight();
+        boolean stacked=position.getMeasuredWidth()+skip.getMeasuredWidth()+d(64)>room;
+        grow(bar,stacked?new View(this):position,WRAP);
         bar.addView(skip,WRAP,WRAP);
         add(body,bar,WRAP,0);
+        if (stacked) add(body,position,WRAP,6);
         LinearLayout steps=row();
         for (int i=0;i<3;i++) {
             if (i>0) spacer(steps,6);
@@ -82,6 +90,10 @@ public final class QuickStartActivity extends DictationSettingsPage {
         String title=step==0?"Говорите вместо печати":step==1?"Как вводить текст":"Доступ и клавиатура";
         setTitle(title);
         TextView heading=txt(title,28,ink,true);
+        if (step==0) {
+            heading.setTypeface(android.graphics.Typeface.SERIF,android.graphics.Typeface.NORMAL);
+            heading.setTextSize(stacked ? 26 : 32);
+        }
         heading.setLetterSpacing(-.02f);
         if (Build.VERSION.SDK_INT>=28) heading.setAccessibilityHeading(true);
         add(body,heading,WRAP,22);
@@ -91,11 +103,12 @@ public final class QuickStartActivity extends DictationSettingsPage {
         TextView next=flowButton(step==2?"Готово":step==0?"Настроить диктовку":"Далее",
             accentColor,appearance.onAccent,()->{ if (step==2) finish(); else move(step+1); });
         next.setTag("setup/next");
-        add(body,next,WRAP,20);
+        add(body,next,WRAP,16);
+        if (step==0) add(body,txt("Чтобы заменить слово голосом, дважды коснитесь его в черновике и нажмите микрофон. Галочка вставит текст.",15,sub,false),WRAP,14);
     }
 
     private void welcome() {
-        add(body,txt("Речь распознаётся на устройстве. Начните с примера без микрофона и разрешений.",16,sub,false),WRAP,10);
+        add(body,txt("Речь распознаётся на устройстве. Пример работает без микрофона.",16,sub,false),WRAP,10);
         LinearLayout sample=card(null);
         Runnable preview=()->open(new Intent(this,PreviewActivity.class));
         VoiceControlView play=new VoiceControlView(this,true);
@@ -111,7 +124,6 @@ public final class QuickStartActivity extends DictationSettingsPage {
         caption.setMinHeight(d(48));
         add(sample,caption,WRAP,0);
         add(body,txt("Пока вы говорите, виден черновик. В конце Syllaba проверяет всю запись ещё раз.",16,ink,false),WRAP,18);
-        add(body,txt("В режиме проверки дважды коснитесь слова и нажмите микрофон, чтобы заменить его голосом. Галочка вставит весь текст.",15,sub,false),WRAP,10);
     }
 
     private void behavior() {

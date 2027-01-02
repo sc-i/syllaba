@@ -23,6 +23,7 @@
 #[cfg(feature = "c-api")]
 mod ffi;
 
+use alloc::borrow::Cow;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -51,6 +52,36 @@ pub enum Mode {
     Fast,
     /// Zero-pad to 30 s exactly as in training. Fixed cost (~18 GMAC).
     Exact,
+}
+
+// Only the application adapter knows when two calls refer to the same
+// append-only recording. Never share this state with another recording,
+// with a gain-adjusted copy, or with a subspan that needs fresh context.
+#[derive(Default)]
+pub(crate) struct PrefixVad {
+    state: crate::VadState,
+    scores: Vec<f32>,
+    last_ranges: Vec<(usize, usize)>,
+    last_distribution: Vec<f32>,
+}
+
+impl PrefixVad {
+    fn score(&mut self, index: usize, infer: impl FnOnce(&mut crate::VadState) -> f32) -> f32 {
+        if index == self.scores.len() {
+            self.scores.push(infer(&mut self.state));
+        }
+        self.scores[index]
+    }
+
+    // Only trailing silence may have changed. The ranges include padding,
+    // so even one more sample inside a padded range requires a new pass.
+    fn distribution(&mut self, ranges: Vec<(usize, usize)>, infer: impl FnOnce() -> Vec<f32>) -> &[f32] {
+        if self.last_ranges != ranges || self.last_distribution.is_empty() {
+            self.last_distribution = infer();
+            self.last_ranges = ranges;
+        }
+        &self.last_distribution
+    }
 }
 
 struct Layer {
@@ -409,13 +440,28 @@ impl Model {
     /// audio on a phone's big core, on the calling thread.
     pub fn speech_ranges(&self, audio: &[f32]) -> Option<Vec<(usize, usize)>> {
         let vad = self.vad.as_ref()?;
+        let mut state = crate::VadState::new();
+        let scores = audio.chunks_exact(crate::vad::CHUNK).map(|frame| vad.chunk(&mut state, frame));
+        Some(Self::ranges_from_scores(audio.len(), scores))
+    }
+
+    fn ranges_with_prefix(&self, audio: &[f32], prefix: Option<&mut PrefixVad>) -> Option<Vec<(usize, usize)>> {
+        let Some(cache) = prefix else { return self.speech_ranges(audio) };
+        let vad = self.vad.as_ref()?;
+        let scores = audio.chunks_exact(crate::vad::CHUNK).enumerate()
+            .map(|(i, frame)| cache.score(i, |st| vad.chunk(st, frame)));
+        Some(Self::ranges_from_scores(audio.len(), scores))
+    }
+
+    fn ranges_from_scores(samples: usize, scores: impl Iterator<Item = f32>) -> Vec<(usize, usize)> {
         let chunk = crate::vad::CHUNK;
-        let mut st = crate::VadState::new();
         let mut ranges: Vec<(usize, usize)> = Vec::new();
         let (mut start, mut quiet) = (None::<usize>, None::<usize>); // the stretch heard; where it went quiet
         let mut end = 0;
-        for at in (0..audio.len() / chunk).map(|i| i * chunk) {
-            let p = vad.chunk(&mut st, &audio[at..at + chunk]);
+        // Re-evaluate the boundaries even for a cached chunk. A prefix can
+        // end halfway through a pause or the final 200 ms of padding.
+        for (i, p) in scores.enumerate() {
+            let at = i * chunk;
             end = at + chunk;
             match start {
                 None if p > VAD_ON => (start, quiet) = (Some(at), None),
@@ -441,24 +487,31 @@ impl Model {
         // padded, and joined where the padding meets
         let mut out: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
         for (s, e) in ranges {
-            let (s, e) = (s.saturating_sub(VAD_PAD), (e + VAD_PAD).min(audio.len()));
+            let (s, e) = (s.saturating_sub(VAD_PAD), (e + VAD_PAD).min(samples));
             match out.last_mut() {
                 Some(last) if s <= last.1 => last.1 = last.1.max(e),
                 _ => out.push((s, e)),
             }
         }
-        Some(out)
+        out
     }
 
     /// Only the speech in mono 16 kHz audio (`speech_ranges`, end to end): what to hand to `predict`, which then hears
     /// a language and not the music or the silence around it. None without `set_vad`.
     pub fn speech(&self, audio: &[f32]) -> Option<Vec<f32>> {
-        let ranges = self.speech_ranges(audio)?;
+        Some(Self::join_speech(audio, &self.speech_ranges(audio)?).into_owned())
+    }
+
+    fn join_speech<'a>(audio: &'a [f32], ranges: &[(usize, usize)]) -> Cow<'a, [f32]> {
+        // Most dictations have a single contiguous speech region.
+        if let &[(start, end)] = ranges {
+            return Cow::Borrowed(&audio[start..end]);
+        }
         let mut out = Vec::with_capacity(ranges.iter().map(|(s, e)| e - s).sum());
-        for (s, e) in ranges {
+        for &(s, e) in ranges {
             out.extend_from_slice(&audio[s..e]);
         }
-        Some(out)
+        Cow::Owned(out)
     }
 
     /// Lets `predict_parallel` split its bigger steps over up to `threads` threads (1, the default: only the calling
@@ -597,12 +650,25 @@ impl Model {
     /// Only the speech is heard if the model has a VAD ([`Self::set_vad`]), and only its first 30 s: a minute from
     /// the start of a recording is enough. None: no speech, or no candidate this model knows.
     pub fn detect(&self, audio: &[f32], candidates: &[&str]) -> Option<(String, f32)> {
-        let speech = self.speech(audio);
+        self.detect_with_prefix(audio, candidates, None)
+    }
+
+    fn detect_with_prefix(&self, audio: &[f32], candidates: &[&str], mut prefix: Option<&mut PrefixVad>) -> Option<(String, f32)> {
+        let ranges = self.ranges_with_prefix(audio, prefix.as_deref_mut());
+        let speech = ranges.as_deref().map(|r| Self::join_speech(audio, r));
         let x = speech.as_deref().unwrap_or(audio);
         if x.is_empty() {
             return None;
         }
-        pick(&self.langs, &self.sisters, &self.predict_parallel(x, Mode::Fast), candidates)
+        let infer = || self.predict_parallel(x, Mode::Fast);
+        let fresh;
+        let probs = if let (Some(cache), Some(ranges)) = (prefix, ranges) {
+            cache.distribution(ranges, infer)
+        } else {
+            fresh = infer();
+            &fresh
+        };
+        pick(&self.langs, &self.sisters, probs, candidates)
     }
 
     /// Whisper log-mel: (frames x n_mels), frames = audio.len() / HOP.
@@ -1094,6 +1160,55 @@ fn softmax(x: &mut [f32]) {
 }
 
 #[cfg(test)]
+mod prefix_tests {
+    use super::*;
+    use crate::vad::CHUNK;
+
+    #[test]
+    fn score_each_complete_frame_once_but_revisit_boundaries() {
+        let mut cache = PrefixVad::default();
+        let mut computed = 0;
+        // Two regions and a pause too long to merge. Exercise partial
+        // chunks, growing padding, repeated probes and shorter prefixes.
+        let scores = (0..48).map(|i| if i < 10 || i >= 32 { 0.9 } else { 0.0 }).collect::<Vec<_>>();
+        let mut high = 0;
+        for n in [0, 511, 512, 4103, 5501, 5517, 11264, 11264, 512, 24576] {
+            let count = n / CHUNK;
+            high = high.max(count);
+            let fresh = Model::ranges_from_scores(n, scores[..count].iter().copied());
+            let repeated = Model::ranges_from_scores(n, (0..count).map(|i| cache.score(i, |_| {
+                computed += 1;
+                scores[i]
+            })));
+            assert_eq!(computed, high);
+            assert_eq!(fresh, repeated);
+        }
+        let ranges = Model::ranges_from_scores(24576, scores.into_iter());
+        assert_eq!(ranges, vec![(0, 10 * CHUNK + VAD_PAD), (32 * CHUNK - VAD_PAD, 24576)]);
+    }
+
+    #[test]
+    fn compare_all_padded_intervals_before_skipping_prediction() {
+        let mut cache = PrefixVad::default();
+        let r = vec![(0, 100), (170, 400)];
+        assert_eq!(cache.distribution(r.clone(), || vec![1.0]), &[1.0]);
+        assert_eq!(cache.distribution(r, || panic!("duplicate inference")), &[1.0]);
+        assert_eq!(cache.distribution(vec![(0, 101), (170, 400)], || vec![2.0]), &[2.0]);
+        assert_eq!(cache.distribution(vec![(0, 400)], || vec![3.0]), &[3.0]);
+    }
+
+    #[test]
+    fn only_a_single_region_can_be_borrowed() {
+        let x = [0.0, 1.0, 2.0, 3.0, 4.0];
+        let one = Model::join_speech(&x, &[(1, 4)]);
+        assert!(matches!(one, Cow::Borrowed(_)));
+        assert_eq!(&*one, &x[1..4]);
+        assert_eq!(&*Model::join_speech(&x, &[(0, 2), (4, 5)]), &[0.0, 1.0, 4.0]);
+        assert!(Model::join_speech(&x, &[]).is_empty());
+    }
+}
+
+#[cfg(test)]
 mod restrict_tests {
     use super::*;
 
@@ -1171,6 +1286,29 @@ mod restrict_tests {
 #[cfg(all(test, feature = "std"))]
 mod parallel_tests {
     use super::*;
+
+    #[test]
+    #[ignore = "set SYLLABA_MODELS and SYLLABA_TEST_PCM to synthetic 16 kHz mono PCM16"]
+    fn prefix_matches_independent_predictions() {
+        let root = std::path::PathBuf::from(std::env::var_os("SYLLABA_MODELS").unwrap());
+        let mut model = Model::from_bytes(&std::fs::read(root.join("tinylid.bin")).unwrap()).unwrap();
+        model.set_vad(&std::fs::read(root.join("silero_vad.onnx")).unwrap()).unwrap();
+        model.set_threads(2);
+        let pcm = std::fs::read(std::env::var_os("SYLLABA_TEST_PCM").unwrap()).unwrap();
+        assert!(pcm.len() >= 64000 && pcm.len() % 2 == 0);
+        let x: Vec<_> = pcm.chunks_exact(2)
+            .map(|pair| i16::from_le_bytes([pair[0], pair[1]]) as f32 / 32768.0)
+            .collect();
+        let mut cache = PrefixVad::default();
+        for n in [511, 512, 513, 25599, 25600, 25601, x.len(), 25600, x.len()] {
+            let audio = &x[..n];
+            assert_eq!(model.speech_ranges(audio), model.ranges_with_prefix(audio, Some(&mut cache)));
+            for candidates in [&["ru", "en"][..], &["uk", "ru", "en"]] {
+                assert_eq!(model.detect(audio, candidates), model.detect_with_prefix(audio, candidates, Some(&mut cache)));
+            }
+        }
+        assert_eq!(cache.scores.len(), x.len() / crate::vad::CHUNK);
+    }
 
     /// The same probabilities on any number of threads (the model file in $TINYLID_MODEL, else tinylid.bin next to
     /// the crate; skipped without one).

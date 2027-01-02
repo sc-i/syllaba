@@ -1,7 +1,13 @@
 package ru.stormcage.syllaba;
 
+import java.text.Normalizer;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Locale;
+import java.util.Set;
 import java.util.List;
 import java.util.Map;
 
@@ -11,6 +17,75 @@ final class PassDiff {
 
     private static final int MAX_CHARS = 65536, MAX_TOKENS = 8192, MAX_CELLS = 8 * 1024 * 1024;
     private static final int[][] NONE = new int[0][];
+
+    private static final Pattern WORD = Pattern.compile("[\\p{L}\\p{Nd}][\\p{L}\\p{M}\\p{Nd}]*");
+
+    // A nonempty second pass can cover the entire recording but drop a name
+    // or a sentence. Most losses are pure deletions. Check corrected
+    // prefixes separately, without constructing a diff matrix on the IME thread.
+    static boolean lostWords(String live, String checked) {
+        if (live.isEmpty() || live.equals(checked)) return false;
+        String a = Normalizer.normalize(live, Normalizer.Form.NFC);
+        String b = Normalizer.normalize(checked, Normalizer.Form.NFC);
+        Matcher before = WORD.matcher(a), after = WORD.matcher(b);
+        boolean removed = false;
+        while (after.find()) {
+            int length = after.end() - after.start();
+            for (;;) {
+                if (!before.find()) return cutAfterCorrection(a, b);
+                if (before.end() - before.start() == length
+                        && a.regionMatches(true, before.start(), b, after.start(), length)) break;
+                removed = true;
+            }
+        }
+        return removed || before.find();
+    }
+
+    // One corrected word can mask a missing clause. Require independent
+    // evidence in the tail so a stutter or a normal correction isn't a cut.
+    // Limit this extra check to ordinary short dictations.
+    private static boolean cutAfterCorrection(String live, String checked) {
+        if (live.length() > 4096 || checked.length() >= live.length()) return false;
+        Matcher left = WORD.matcher(live), right = WORD.matcher(checked);
+        Set<String> known = new HashSet<>();
+        int changes = 0, same = 0, consecutive = 0, longest = 0;
+        while (right.find()) {
+            if (!left.find()) return false;
+            String a = left.group().toLowerCase(Locale.ROOT);
+            String b = right.group().toLowerCase(Locale.ROOT);
+            known.add(a);
+            known.add(b);
+            if (a.equals(b)) {
+                same++;
+                longest = Math.max(longest, ++consecutive);
+            } else {
+                if (++changes > 1 || !letters(a) || !letters(b)) return false;
+                consecutive = 0;
+            }
+        }
+        if (changes != 1 || same < 3 || longest < 2 || (consecutive == 0 && longest < 3)) return false;
+        int count = 0, fresh = 0, size = 0;
+        while (left.find()) {
+            String word = left.group().toLowerCase(Locale.ROOT);
+            if (!letters(word)) return false;
+            count++;
+            if (!known.add(word)) continue;
+            int length = word.codePointCount(0, word.length());
+            size += length;
+            if (length >= 4) fresh++;
+        }
+        // A shorter matching prefix needs a longer missing clause.
+        return count >= (longest >= 3 ? 3 : 4) && fresh >= 2 && size >= 12;
+    }
+
+    private static boolean letters(String word) {
+        for (int i = 0; i < word.length();) {
+            int c = word.codePointAt(i);
+            if (!Character.isLetter(c)) return false;
+            i += Character.charCount(c);
+        }
+        return true;
+    }
 
     private static final class Token {
         final int start, end, id;

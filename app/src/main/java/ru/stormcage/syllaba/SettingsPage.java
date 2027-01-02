@@ -60,8 +60,7 @@ abstract class SettingsPage extends Page {
         android.graphics.drawable.StateListDrawable thumbs=new android.graphics.drawable.StateListDrawable();
         for(boolean on:new boolean[]{true,false}) {
             int[] state=on?new int[]{android.R.attr.state_checked}:new int[0];
-            android.graphics.drawable.GradientDrawable track=shape(on?palette.accent:palette.surface,14,sw.getContext());
-            track.setStroke(Math.max(1,Math.round(2*dp)),on?palette.accent:palette.muted);
+            android.graphics.drawable.GradientDrawable track=shape(on?palette.accent:palette.muted,14,sw.getContext());
             track.setSize(w,h);
             tracks.addState(state,track);
             // Switch subtracts drawable padding when computing the travel
@@ -74,7 +73,7 @@ abstract class SettingsPage extends Page {
                     if(radius>0) canvas.drawCircle(r.exactCenterX(),r.exactCenterY(),radius,getPaint());
                 }
             };
-            dot.getPaint().setColor(on?palette.onAccent:palette.muted);
+            dot.getPaint().setColor(on?palette.onAccent:palette.surface);
             dot.getPaint().setAntiAlias(true);
             dot.setIntrinsicWidth(h);
             dot.setIntrinsicHeight(h);

@@ -28,6 +28,7 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use crate::lid::{Mode, Model};
+use crate::ffi::CSession;
 
 pub struct Handle {
     model: Model,
@@ -136,15 +137,23 @@ pub unsafe extern "C" fn tinylid_set_vad(h: *mut Handle, data: *const u8, len: u
     }
 }
 
+// The application keeps at most the initial 24 seconds of VAD scores.
+fn cache(s: Option<&mut CSession>, samples: usize) -> Option<&mut super::PrefixVad> {
+    if samples > 24 * super::SAMPLE_RATE as usize { return None; }
+    Some(s?.lid_vad.get_or_insert_with(Default::default))
+}
+
 /// Syllaba addition: expose the padded, non-overlapping VAD ranges in original
 /// sample coordinates. The caller supplies space for 2 * capacity size_t values.
+/// A non-null session has the same audio contract as syllaba_lid_detect.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn syllaba_lid_ranges(h: *const Handle, audio: *const f32, n: usize,
-                                          out: *mut usize, capacity: usize) -> i32 {
+pub unsafe extern "C" fn syllaba_lid_prefix_ranges(h: *const Handle, audio: *const f32, n: usize,
+                                          out: *mut usize, capacity: usize, session: *mut CSession) -> i32 {
     let Some(h) = (unsafe { h.as_ref() }) else { return -1 };
     if audio.is_null() || out.is_null() { return -1; }
     let audio = unsafe { core::slice::from_raw_parts(audio, n) };
-    let Some(ranges) = h.model.speech_ranges(audio) else { return -1 };
+    let prefix = cache(unsafe { session.as_mut() }, n);
+    let Some(ranges) = h.model.ranges_with_prefix(audio, prefix) else { return -1 };
     if ranges.len() > capacity || ranges.len() > i32::MAX as usize { return -1; }
     let dst = unsafe { core::slice::from_raw_parts_mut(out, 2 * ranges.len()) };
     for (pair, &(start, end)) in dst.chunks_exact_mut(2).zip(&ranges) {
@@ -247,6 +256,18 @@ pub unsafe extern "C" fn tinylid_detect(
     lang_len: usize,
     p_out: *mut f32,
 ) -> i32 {
+    unsafe { syllaba_lid_detect(h, audio, n, candidates, lang_out, lang_len, p_out, core::ptr::null_mut()) }
+}
+
+/// Like tinylid_detect. Pass a session only for original, unscaled audio
+/// starting at sample zero, always with the same model and PCM prefix.
+/// # Safety
+/// Same buffers as tinylid_detect. Session is null or exclusively borrowed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn syllaba_lid_detect(
+    h: *const Handle, audio: *const f32, n: usize, candidates: *const core::ffi::c_char,
+    lang_out: *mut core::ffi::c_char, lang_len: usize, p_out: *mut f32, session: *mut CSession,
+) -> i32 {
     if lang_out.is_null() || lang_len == 0 {
         return -1;
     }
@@ -259,7 +280,8 @@ pub unsafe extern "C" fn tinylid_detect(
     let list = if candidates.is_null() { Ok("") } else { unsafe { core::ffi::CStr::from_ptr(candidates) }.to_str() };
     let Ok(list) = list else { return -1 };
     let list: Vec<&str> = list.split(',').map(str::trim).filter(|c| !c.is_empty()).collect();
-    let Some((lang, p)) = h.model.detect(audio, &list) else { return 0 };
+    let prefix = cache(unsafe { session.as_mut() }, n);
+    let Some((lang, p)) = h.model.detect_with_prefix(audio, &list, prefix) else { return 0 };
     if lang.len() >= lang_len {
         return -1;
     }

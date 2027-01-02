@@ -32,7 +32,86 @@ public final class PassDiffChecks {
         if(!java.util.Objects.equals(actual,expected)) throw new AssertionError("alternative: "+actual);
     }
 
+    private static void jump(PassDiff.Alternatives source,int a,int b,boolean back,String original,
+                             int start,int end,int number,int total) {
+        PassDiff.Change change=source.adjacent(a,b,back,original);
+        if(change==null || change.start!=start || change.end!=end || change.number!=number
+                || change.total!=total || source.selected(start,end).length==0)
+            throw new AssertionError("incorrect jump from "+a+"/"+b+" backwards="+back);
+    }
+
+    private static void navigation() {
+        String text="Я вижу новый дом.";
+        PassDiff.Alternatives choices=new PassDiff.Alternatives(text,"Я вижу старый дом.",
+            "Мы видим новый дом.", "Я вижу большой дом.", "Я вижу новый дом!");
+        jump(choices,17,17,false,null,0,6,1,3);
+        jump(choices,0,0,true,null,16,17,3,3);
+        jump(choices,6,0,false,null,7,12,2,3);
+        jump(choices,12,7,true,null,0,6,1,3);
+        jump(choices,7,12,false,null,16,17,3,3);
+        jump(choices,10,10,false,null,7,12,2,3);
+        jump(choices,10,10,true,null,7,12,2,3);
+        jump(choices,16,17,false,null,0,6,1,3);
+        if(choices.adjacent(-1,0,false,null)!=null || choices.adjacent(0,18,true,null)!=null
+                || choices.adjacent(17,0,false,null)!=null)
+            throw new AssertionError("unusable or protected selection");
+        String rendered="Я вижу старый дом.";
+        PassDiff.Alternatives edited=new PassDiff.Alternatives(text,rendered,"Я вижу большой дом!");
+        jump(edited,0,0,false,rendered,16,17,1,1);
+        if(edited.adjacent(16,17,true,rendered)!=null || edited.adjacent(0,0,false,"нет версии")!=null)
+            throw new AssertionError("revisiting edited text");
+        jump(edited,0,0,false,null,7,12,1,2);
+        PassDiff.Alternatives overlap=new PassDiff.Alternatives(text,"Я вижу старый дом.",
+            "Я вижу домик.", "Я вижу новый дом!");
+        jump(overlap,0,0,false,null,16,17,1,1);
+        String unedited="Я вижу мой новый дом.";
+        PassDiff.Alternatives deleted=new PassDiff.Alternatives(text,unedited,"Я люблю старый дом.");
+        if(deleted.adjacent(0,0,false,unedited)!=null)
+            throw new AssertionError("jump crossed a manual deletion");
+        PassDiff.Alternatives emoji=new PassDiff.Alternatives("А 👩🏻‍💻 Б","А 👩🏾‍💻 Б");
+        jump(emoji,0,0,false,null,2,2+"👩🏻‍💻".length(),1,1);
+        for(PassDiff.Alternatives empty:new PassDiff.Alternatives[]{
+            new PassDiff.Alternatives(text,"Я вижу дом.","Я вижу новый тёплый дом."),
+            new PassDiff.Alternatives("Книга","Кот"),
+            new PassDiff.Alternatives("Я вижу новый дом.","Я вижу очень\nстарый дом."),
+            new PassDiff.Alternatives("Я вижу новый дом.","Я вижу "+repeated("a",65)+" дом."),
+            new PassDiff.Alternatives("а "+repeated("б ",900),"в "+repeated("г ",900))})
+            if(empty.adjacent(0,0,false,null)!=null) throw new AssertionError("unsafe jump");
+    }
+
+    private static void omissionChecks() {
+        String[][] lost={
+            {"Я вчера открыл Википелию и скачал документ", "Я вчера открыл Википедию."},
+            {"Мы обсудили новый проект и отправили письмо заказчику", "Мы обсудили наш проект."},
+            {"I will open Flies then call Maya", "I will open Files"},
+            {"Сегодня я открыл. И скачал Audacity.", "Сегодня я открыл."},
+            {"Открой Adobe Reader и отправь ссылку на проект", "Открой reader и отправь ссылку на проект."},
+            {"Уже завтра", "Завтра!"}, {"Я я здесь", "я здесь"}, {"Счёт 42 готов", "Счёт готов"},
+            {"Café рядом", "Cafe\u0301"}, {"Белый дом", "..."}, {"Время", ""},
+            {repeated("слово ",12000)+"конец", repeated("слово ",12000)}
+        };
+        for (String[] pair:lost) if (!PassDiff.lostWords(pair[0],pair[1]))
+            throw new AssertionError("omission missed for " + pair[1]);
+        String[][] safe={
+            {"Я вчера открыл Википелию и ещё раз", "Я вчера открыл Википедию"},
+            {"I will open Flies and call Maya", "I will open Files."},
+            {"I will open Flies before Monday", "I will open Files"},
+            {"I will open Flies I will open Flies", "I will open Files"},
+            {"Завтра мы встречаемся в пять часов после работы", "Завтра мы встречаемся в 5"},
+            {"Я пишу короткий ответ без второй проверки", "Я пишу точный ответ"},
+            {"Мы вчера отправили важное письмо заказчику утром", "Мы вчера послали заказчику утром"},
+            {"в пять часов","В 5 часов."},{"Хорошо.","хорошо!"},{"","Новый"},
+            {"Adobe", "Adobe Reader"}, {"Cafe\u0301", "Café"}, {"👋","!"},
+            {"Привет мир","мир привет"}, {"Завтра до утра","До вечера"},
+            {"GitHub открыт", "Git открыт"}, {"Очень новый дом","Красивый дом"}
+        };
+        for(String[] pair:safe) if(PassDiff.lostWords(pair[0],pair[1]))
+            throw new AssertionError("unnecessary review for " + pair[0]);
+    }
+
     public static void run() {
+        omissionChecks();
+        navigation();
         PassDiff.Alternatives choices=new PassDiff.Alternatives("Я вижу новый дом.",
             "Я вижу старый дом.", "Мы видим новый дом.", "Я вижу старый дом.", "Я вижу большой дом.");
         if(!Arrays.equals(choices.selected(7,12),new String[]{"старый","большой"})

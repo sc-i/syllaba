@@ -56,9 +56,17 @@ static int arm_has_neon(void) {
 #include "tinyasr.h"
 #include "tinylid.h"
 /* Local additions to TinyASR's Rust ABI. */
-extern int32_t syllaba_lid_ranges(const TinylidModel *, const float *, size_t, size_t *, size_t);
+extern int32_t syllaba_lid_prefix_ranges(const TinylidModel *, const float *, size_t, size_t *, size_t, tinyasr_session *);
+extern int32_t syllaba_lid_detect(const TinylidModel *, const float *, size_t, const char *, char *, size_t,
+                                  float *, tinyasr_session *);
 extern const char *syllaba_file_next_at(tinyasr_file *, float);
-extern void syllaba_context(tinyasr_file *, const tinyasr_session *, const char *, float, float);
+extern const char *syllaba_finish_for_file(tinyasr_session *);
+extern void syllaba_use_finish(tinyasr_file *, tinyasr_session *);
+extern const char *syllaba_replay_from(tinyasr_session *, const float *, size_t, const tinyasr_session *);
+extern int32_t syllaba_mixed_start(const tinyasr_session *);
+extern int32_t syllaba_confirmed_pair(const tinyasr_session *, size_t);
+extern int32_t syllaba_latin_tail(const tinyasr_session *, float, float);
+extern void syllaba_context(tinyasr_file *, const tinyasr_session *, const char *, float, float, const char *, size_t, int);
 #define MAX_SAMPLES ((size_t)16000 * 301)
 #define BLOCK 16000
 #ifdef SYLLABA_NO_STD
@@ -377,8 +385,10 @@ static float *language_audio(const syllaba_session *s, float gain) {
     if (out) convert_pcm(out, s->pcm, s->count, gain);
     return out;
 }
-static int detect(const syllaba_session *s, const float *audio, size_t count, char lang[32], float *p) {
-    if (tinylid_detect(s->model->lid, audio, count, s->candidates, lang, 32, p) != 1)
+/* Only unscaled prefixes may reuse the session's TinyLID VAD state. */
+static int detect(const syllaba_session *s, const float *audio, size_t count, char lang[32], float *p,
+                  tinyasr_session *prefix) {
+    if (syllaba_lid_detect(s->model->lid, audio, count, s->candidates, lang, 32, p, prefix) != 1)
         return 0;
     // TinyLID may know a more specific dialect than this ASR bundle.
     for (const char *q = s->candidates; q && *q; ) {
@@ -392,6 +402,14 @@ static int detect(const syllaba_session *s, const float *audio, size_t count, ch
     return 0;
 }
 
+/* Short mixed commands can end with several English names. A moderately
+ * confident prediction over the entire clip must not discard a repeatedly
+ * heard Russian opening. Strong evidence and separate speech spans still win. */
+static int mixed_start(const syllaba_session *s, const char *code, float confidence) {
+    return s->count <= 6 * BLOCK && !strcmp(s->lang, "ru") && !strcmp(code, "en")
+        && confidence < .90f && syllaba_mixed_start(s->live);
+}
+
 /* A language switch must replace all previously displayed words. Replay the
  * original samples in a new session, never feed the old draft into recognition. */
 static const char *check_live(syllaba_session *s, const char *previous) {
@@ -402,7 +420,7 @@ static const char *check_live(syllaba_session *s, const char *previous) {
     char code[32];
     float p = 0;
     float threshold = s->confirmed ? .86f : s->count < 3 * BLOCK ? .85f : .65f;
-    if (!detect(s, audio, s->count, code, &p) || p < threshold) {
+    if (!detect(s, audio, s->count, code, &p, s->live) || p < threshold || mixed_start(s, code, p)) {
         free(audio);
         return previous;
     }
@@ -417,7 +435,7 @@ static const char *check_live(syllaba_session *s, const char *previous) {
         return previous;
     }
     tinyasr_session_set_context(replacement, s->vocab, NULL, NULL, 0);
-    const char *events = tinyasr_session_push(replacement, audio, s->count);
+    const char *events = syllaba_replay_from(replacement, audio, s->count, s->live);
     free(audio);
     const char *reset = "[{\"type\":\"replace\",\"words\":[]}";
     size_t bytes = events ? strlen(events) : 0;
@@ -505,7 +523,7 @@ const char *syllaba_finish(syllaba_session *s, char *err, size_t n) {
         error(err, n, "Cannot finish an empty file");
         return NULL;
     }
-    const char *r = s->live ? tinyasr_session_finish(s->live) : "[]";
+    const char *r = s->live ? syllaba_finish_for_file(s->live) : "[]";
     if (!r) {
         error(err, n, "Could not finish recognition");
         return NULL;
@@ -568,6 +586,7 @@ static int append(char **out, size_t *len, size_t *cap, const char *chunk) {
 typedef struct {
     size_t start;
     char lang[32];
+    int tentative;
 } Span;
 #define MAX_SPANS 512
 
@@ -576,10 +595,14 @@ static int poll_cancel(syllaba_observer_fn observe, void *user) {
 }
 
 /* Find language changes only between sufficiently long VAD islands. Keep
- * short terms in the surrounding context. Cuts bisect silence: no sample is
- * dropped, added or decoded twice. Return -1 on cancellation, 0 on failure. */
-static int plan(syllaba_session *s, Span *spans, syllaba_observer_fn observe, void *user) {
+ * short terms in the surrounding context. Cuts bisect silence, so the primary
+ * spans cover every sample exactly once. A weak final vote can also
+ * request a bounded retry without splitting the audio. Return -1 on cancellation, 0 on failure. */
+static int plan(syllaba_session *s, Span *spans, size_t *retry_from,
+                syllaba_observer_fn observe, void *user) {
     spans[0].start = 0;
+    spans[0].tentative = 0;
+    *retry_from = 0;
     strcpy(spans[0].lang, s->lang);
     if (!s->automatic || !s->count) return 1;
     float *x = language_audio(s, s->refine_gain);
@@ -596,19 +619,71 @@ static int plan(syllaba_session *s, Span *spans, syllaba_observer_fn observe, vo
     float p = 0;
     size_t prefix = s->count < 24 * BLOCK ? s->count : 24 * BLOCK;
     if (poll_cancel(observe, user)) goto cancelled;
-    if (detect(s, x, prefix, code, &p) && p >= (s->confirmed ? .70f : .52f)) {
+    tinyasr_session *cache = s->refine_gain == 1.0f ? s->live : NULL;
+    int identified = detect(s, x, prefix, code, &p, cache);
+    if (identified && p >= (s->confirmed ? .70f : .52f)
+        && !mixed_start(s, code, p)) {
         strcpy(spans[0].lang, code);
         s->confirmed = 1;
     }
     size_t ranges[MAX_SPANS * 2];
     if (poll_cancel(observe, user)) goto cancelled;
-    int total = syllaba_lid_ranges(s->model->lid, x, s->count, ranges, MAX_SPANS);
+    int total = syllaba_lid_prefix_ranges(s->model->lid, x, s->count, ranges, MAX_SPANS, cache);
+    /* Two complete utterances in different languages can leave TinyLID
+     * undecided over the whole recording. Require both islands to agree
+     * independently with a transition before relaxing the usual cutoff.
+     * Reserve both 200 ms VAD margins around two seconds of speech so a
+     * short name inside a sentence doesn't suffice. */
+    const size_t min_turn = 2 * BLOCK + 2 * (BLOCK / 5);
+    int two_turns = total == 2 && prefix == s->count && identified && p < .52f
+        && ranges[1] - ranges[0] >= min_turn && ranges[3] - ranges[2] >= min_turn;
+    /* A short English reply after a complete Russian statement can be
+     * omitted altogether by the Russian decoder. Only examine a final
+     * island separated by the VAD margins, never a word inside a turn.
+     * Keep explicit vocabulary and the original long-turn rules intact. */
+    int short_answer = total == 2 && s->count <= 8 * BLOCK && ranges[3] <= 6 * BLOCK
+        && identified && (!s->vocab || !*s->vocab)
+        && ranges[1] - ranges[0] >= BLOCK * 3 / 2
+        && ranges[3] - ranges[2] >= 4 * BLOCK / 5 && ranges[3] - ranges[2] < BLOCK * 3 / 2;
+    int possible_reply = short_answer && p >= .52f && !strcmp(code, "ru");
+    int short_tail = possible_reply && p >= .70f && ranges[3] - ranges[2] >= BLOCK;
+    /* Low confidence in the entire clip need not hide a distinct answer.
+     * Ask for another reading only. Never split the file on this vote. */
+    int inspect_tail = short_answer && p < .52f && !strcmp(spans[0].lang, "ru")
+        && ranges[2] > ranges[1];
+    int strong_opening = 0;
+    int first_supported = 0;
     int k = 1;
     for (int i = 0; total > 1 && i < total; ++i) {
         if (poll_cancel(observe, user)) goto cancelled;
         size_t a = ranges[i * 2], b = ranges[i * 2 + 1];
-        if (b - a < BLOCK * 3 / 2) continue;
-        if (!detect(s, x + a, b - a, code, &p) || p < .76f) continue;
+        int brief = b - a < BLOCK * 3 / 2;
+        if (brief && !(i == 1 && (inspect_tail || (possible_reply && strong_opening)))) continue;
+        if (!detect(s, x + a, b - a, code, &p, NULL)) continue;
+        if (possible_reply && i == 0 && p >= .80f && !strcmp(code, "ru")) strong_opening = 1;
+        if (two_turns && i == 0 && p >= .65f && !strcmp(code, spans[0].lang))
+            first_supported = 1;
+        int transition = i == 1 && first_supported && strcmp(code, spans[0].lang);
+        if (brief) {
+            if (inspect_tail) {
+                if (!strcmp(code, "en") && p >= .25f && !strcmp(spans[0].lang, "ru")) {
+                    *retry_from = (ranges[1] + ranges[2]) / 2;
+                    spans[0].tentative = 1;
+                }
+                continue;
+            }
+            if (strcmp(code, "en") || !(p >= .15f)) continue;
+            size_t mid = (ranges[1] + ranges[2]) / 2;
+            /* A complete live pair may already be right. Let the original
+             * full-context pass verify it before allowing a local retry.
+             * A weaker language vote likewise must never force a split. */
+            int pair = syllaba_confirmed_pair(s->live, mid);
+            if (pair || !short_tail || p < .45f ||
+                    (p < .65f && !syllaba_latin_tail(s->live, (float)a / BLOCK, (float)b / BLOCK))) {
+                if (pair || p >= .30f) *retry_from = mid;
+                continue;
+            }
+        } else if (p < (transition ? .65f : .76f)) continue;
         if (i == 0) {
             strcpy(spans[0].lang, code);
         } else if (strcmp(spans[k - 1].lang, code)) {
@@ -659,7 +734,8 @@ const char *syllaba_refine_until(syllaba_session *s, syllaba_observer_fn observe
     if (observe && observe(user, 1, 0)) goto cancelled;
     if (poll_cancel(observe, user)) goto cancelled;
     Span spans[MAX_SPANS];
-    int parts = plan(s, spans, observe, user);
+    size_t retry_from;
+    int parts = plan(s, spans, &retry_from, observe, user);
     if (parts < 0 || poll_cancel(observe, user)) goto cancelled;
     if (!parts) {
         error(err, n, "Not enough memory to verify the recording's languages");
@@ -679,9 +755,13 @@ const char *syllaba_refine_until(syllaba_session *s, syllaba_observer_fn observe
         const char *lang = s->automatic ? spans[i].lang : s->lang;
         f = tinyasr_file_new(s->model->native, lang, s->refine_beam, err, n);
         if (!f) goto failed;
+        if (s->live && parts == 1 && s->refine_gain == 1.0f)
+            syllaba_use_finish(f, s->live);
         float offset = (float)from / BLOCK;
         if (s->automatic)
-            syllaba_context(f, s->live, s->vocab, offset, (float)to / BLOCK);
+            syllaba_context(f, s->live, s->vocab, offset, (float)to / BLOCK,
+                            s->candidates, parts == 1 ? retry_from : 0,
+                            parts == 1 && spans[0].tentative);
         else
             tinyasr_file_set_context(f, s->vocab, NULL, NULL, 0);
         size_t pos = from;

@@ -5,13 +5,19 @@ final class ProgressTimeline {
     // At 16 kHz, the engine usually reports every fourth 80 ms frame. Don't
     // extrapolate through a stalled decoder, or claim a result before it arrives.
     private static final long HORIZON_MS = 400;
-    private static final int NONE=0, QUIET=1, PASS=2;
+    private static final int NONE=0, QUIET=1, PASS=2, WAIT=3;
     private int mode;
     private long start, end;
     private float from, to;
 
     void clear() { mode=NONE; start=end=0; from=to=0; }
     boolean visible() { return mode!=NONE; }
+    boolean waiting() { return mode==WAIT; }
+    void beginPass() {
+        if (mode==PASS || waiting()) return;
+        clear();
+        mode=WAIT;
+    }
     boolean counting() { return mode==QUIET; }
     boolean moving(long now) { return visible() && now<end && from!=to; }
 

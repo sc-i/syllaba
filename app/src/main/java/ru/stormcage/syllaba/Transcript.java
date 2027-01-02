@@ -10,6 +10,7 @@ final class Transcript {
     String text = "";
     int stable;
     long wordEndMs;
+    boolean missingOpening;
     static final class Word {
         final int from,to;
         final long start,end;
@@ -80,8 +81,27 @@ final class Transcript {
 
     String refined(String json) throws JSONException {
         StringBuilder finalText = new StringBuilder();
-        words.clear();committedWords=0;wordEndMs=0;
-        append(finalText, new JSONArray(json));
+        JSONArray result = new JSONArray(json);
+        missingOpening = result.length() > 0 && result.getJSONObject(0).optBoolean("missingOpening");
+        // A tentative reply may have no verified opening. Keep any earlier
+        // live sentence for review, excluding words overlapping the reply.
+        // Never prepend a partial to a normal, verified final result.
+        final long guardMs = 120; // Three acoustic frames on either side of the cut.
+        int keep = 0;
+        if (missingOpening && committed.length() > 0) {
+            long reply = Math.round(1000 * result.getJSONObject(0).optDouble("start", 0));
+            for (int i = 0; i < committedWords; i++) {
+                Word w = words.get(i);
+                if (w.end <= 0 || w.end > reply - guardMs || w.to > committed.length()) break;
+                if (i + 1 == committedWords || words.get(i + 1).start >= reply - guardMs)
+                    keep = i + 1;
+            }
+        }
+        if (keep > 0) finalText.append(committed, 0, words.get(keep - 1).to);
+        committed.setLength(0);
+        committedWords = keep;
+        resetTail();
+        append(finalText, result);
         committedWords=words.size();
         return finalText.toString().trim();
     }

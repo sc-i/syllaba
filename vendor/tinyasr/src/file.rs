@@ -12,34 +12,83 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::model::Token;
+use crate::model::{SearchMode, Token};
 
 use crate::session::{CAP, FR, PAD, SR, close, compress, longest_pause, open_end};
-use crate::text::{W, balance_quotes, cap, end_mark, heard_until, is_end, show_quotes, spans, trim_trail, units, words};
+use crate::text::{W, balance_quotes, blank, cap, end_mark, heard_until, is_end, show_quotes, spans, trim_trail, units, words};
 use crate::vad::{CHUNK, VadState};
 use crate::{Models, Word};
+
+#[cfg(feature = "c-api")]
+pub(crate) mod recovery;
 
 /// Frames of silence that end a sentence.
 const LONG: usize = 75;
 /// Maximum left context frames a subsequent piece may request (4 s).
 const MAX_CTX: usize = (4 * SR / FR) as usize;
 
+// Half a second of acoustic context before a short word triggers Silero.
+const ONSET_CONTEXT: usize = 13; // 520 ms at 40 ms per frame
+const SHORT_SPEECH: usize = (SR / FR) as usize;
+const ONSET_LOOKAHEAD: usize = SHORT_SPEECH + 12; // includes a 480 ms pause
+
+// Require both scripts in the acoustic candidate. Do not insert words
+// from a preview or a dictionary into a blank piece.
+fn bilingual_piece(ws: &[W]) -> bool {
+    let mut russian = false;
+    let mut name = false;
+    for w in ws {
+        let word = w.w.trim_matches(|c: char| !c.is_alphanumeric());
+        russian |= word.chars().any(|c| matches!(c, 'А'..='я' | 'ё' | 'Ё'));
+        name |= (3..=40).contains(&word.len()) && word.bytes().all(|c| c.is_ascii_alphabetic());
+    }
+    russian && name
+}
+
 // Syllaba: on a lone short utterance the decoder may return an empty
 // hypothesis when given a long tail of silence. Keep the same samples and
 // time base, but retry with the 240 ms context used by the end-of-turn head.
 // Four voiced frames discourage clicks. Never trim a longer phrase.
-fn short_turn_end(flags: &[bool]) -> Option<usize> {
+pub(crate) fn short_turn_window(flags: &[bool], base: usize) -> Option<core::ops::Range<usize>> {
+    if flags.len() > 150 { return None; }
     let first = flags.iter().position(|&v| v)?;
     let last = flags.iter().rposition(|&v| v)?;
-    if last - first >= 25 || flags[first..=last].iter().filter(|&&v| v).count() < 4 {
+    if last - first >= SHORT_SPEECH || flags[first..=last].iter().filter(|&&v| v).count() < 4 {
         return None;
     }
-    Some((last + 1 + 6).min(flags.len()))
+    Some(base + first.saturating_sub(5)..base + (last + 1 + 6).min(flags.len()))
 }
 
 #[cfg(test)]
 mod short_tests {
-    use super::short_turn_end;
+    use super::short_turn_window;
+    #[test]
+    fn recovered_piece_requires_two_scripts_and_a_whole_name() {
+        let accepted = |text: &str| {
+            let ws: Vec<_> = text.split_whitespace().map(|w|
+                super::W { w: w.into(), ..Default::default() }).collect();
+            super::bilingual_piece(&ws)
+        };
+        assert!(accepted("Открой «Android»"));
+        assert!(accepted("Wikipedia и скачал Audacity."));
+        for text in ["", "и", "Только русский", "Only English", "ABC 123", "Я A.", "Открой X42", "Открой XРO"] {
+            assert!(!accepted(text), "{text}");
+        }
+    }
+
+    fn short_turn_end(flags: &[bool]) -> Option<usize> {
+        short_turn_window(flags, 0).map(|w| w.end)
+    }
+    #[test]
+    fn short_window_preserves_absolute_time_after_silence() {
+        let mut flags = [false; 86];
+        flags[6..18].fill(true);
+        assert_eq!(short_turn_window(&flags, 25), Some(26..49));
+        assert_eq!(short_turn_window(&flags[6..18], 31), Some(31..43));
+        let mut long = [false; 151];
+        long[6..18].fill(true);
+        assert_eq!(short_turn_window(&long, 0), None);
+    }
     #[test]
     fn short_turn_has_bounded_context() {
         assert_eq!(short_turn_end(&[]), None);
@@ -69,6 +118,13 @@ pub struct Transcription<'m> {
     vad_done: usize,
     lang: usize, // its place among the model's languages
     beam: usize,
+    search_mode: SearchMode,
+    recover_blank: bool,
+    #[cfg(feature = "c-api")]
+    recovery: Option<recovery::English>,
+    #[cfg(feature = "c-api")]
+    pub(crate) missing_opening: bool,
+    first_piece: bool,   // discarding leading silence does not consume a speech turn
     open0: usize,        // global frame where the next piece starts
     ctx: usize,          // frames of left context for it
     eou_tried_to: usize, // global frame up to which EOU was already checked for the current `open0`
@@ -78,6 +134,7 @@ pub struct Transcription<'m> {
     pending: alloc::collections::VecDeque<Vec<Word>>, // multi-piece lookahead (~4 pieces) when tinypar is bound
     ctx_graph: Option<crate::context::ContextGraph>, // context biasing
     eof: bool,
+    pub(crate) refinement: Option<crate::session::FinishAudio>,
 }
 
 impl<'m> Transcription<'m> {
@@ -91,10 +148,29 @@ impl<'m> Transcription<'m> {
         Ok(Transcription {
             m, audio: Vec::new(), vf: Vec::new(), base_frame: 0, total_samples: 0, audio_eof: false,
             vad: VadState::new(), vad_in: false, vad_done: 0,
-            lang, beam: beam.max(1), open0: 0, ctx: 0, eou_tried_to: 0, ended: true, last_end: 0.0,
+            lang, beam: beam.max(1), search_mode: SearchMode::File, first_piece: true, open0: 0, ctx: 0, eou_tried_to: 0, ended: true, last_end: 0.0,
             para: crate::tinypar::ParaState::new(), pending: alloc::collections::VecDeque::new(),
-            ctx_graph: None, eof: false,
+            ctx_graph: None, eof: false, refinement: None, recover_blank: false,
+            #[cfg(feature = "c-api")]
+            recovery: None,
+            #[cfg(feature = "c-api")]
+            missing_opening: false,
         })
+    }
+
+    #[cfg(feature = "c-api")]
+    pub(crate) fn supports_mixed_search(&self) -> bool {
+        self.beam == crate::DEFAULT_BEAM
+    }
+
+    #[cfg(feature = "c-api")]
+    pub(crate) fn set_mixed_search(&mut self, enabled: bool, extended: bool, recover: bool) {
+        self.recover_blank = recover && self.supports_mixed_search();
+        self.search_mode = if enabled && self.supports_mixed_search() {
+            SearchMode::ShortMixed { extended }
+        } else {
+            SearchMode::File
+        };
     }
 
     /// Bias beam search toward rare / OOV words automatically extracted from prioritized raw text sources
@@ -102,11 +178,15 @@ impl<'m> Transcription<'m> {
     /// Common words that the model already knows as a single BPE token are filtered out automatically.
     /// Pass `score <= 0.0` for [`crate::DEFAULT_CONTEXT_SCORE`], or empty `sources` to clear biasing.
     pub fn set_context(&mut self, sources: &[(&str, f32)], score: f32) {
-        if sources.is_empty() || sources.iter().all(|(s, w)| s.trim().is_empty() || *w <= 0.0) {
+        self.set_observed_context(sources, score, &[]);
+    }
+
+    pub(crate) fn set_observed_context(&mut self, sources: &[(&str, f32)], score: f32, observed: &[&str]) {
+        if observed.is_empty() && sources.iter().all(|(s, w)| s.trim().is_empty() || *w <= 0.0) {
             self.ctx_graph = None;
             return;
         }
-        self.ctx_graph = self.m.asr.build_context(self.lang, sources, score);
+        self.ctx_graph = self.m.asr.build_context(self.lang, sources, score, observed);
     }
 
     /// Bias beam search toward explicit hotword phrases. Pass empty `phrases` to clear biasing.
@@ -292,6 +372,21 @@ impl Iterator for Transcription<'_> {
 }
 
 impl Transcription<'_> {
+    fn search_piece(&self, enc: &[f32], frames: usize) -> Vec<Token> {
+        let asr = &self.m.asr;
+        let first = asr.search(enc, frames, self.lang, self.beam, self.search_mode, self.ctx_graph.as_ref());
+        // Reuse the same encoder frames. A missed preview can otherwise
+        // suppress a complete bilingual clause, including a later piece.
+        // At most one extra search, with no draft-derived context.
+        if self.recover_blank && (32..=175).contains(&frames) && blank(&first) {
+            let retry = asr.search(enc, frames, self.lang, 8, SearchMode::ShortMixed { extended: true }, None);
+            if bilingual_piece(&words(&asr.pieces, &retry, 0.0)) {
+                return retry;
+            }
+        }
+        first
+    }
+
     fn next_here(&mut self) -> Option<Vec<Word>> {
         let n = self.total_frames();
         let tail_pad = (SR / FR) as usize;
@@ -315,6 +410,18 @@ impl Transcription<'_> {
             let cap_end = first + (CAP / FR) as usize;
             // its flags, the 0.24 s looked into after it, and some for the words' times (see `out`)
             self.heard_to(cap_end + 6 + tail_pad);
+            // A push can end inside a word before Silero activates. The
+            // previous open0 then points past its onset. For an isolated
+            // first word, use the same retained audio across push sizes.
+            // One second of speech plus a 480 ms pause fits in the EOU
+            // lookahead above. Keep the public progress cursor monotonic.
+            let start = if self.first_piece
+                && short_turn_window(self.vf_slice(first, first + ONSET_LOOKAHEAD), first).is_some()
+            {
+                first.saturating_sub(ONSET_CONTEXT).max(self.base_frame)
+            } else {
+                self.open0
+            };
             let (mut b, mut quiet, mut eou) = (first, 0, false);
             let mut pre = None; // the frame map and encoder output the head read
             let mut heard = None; // and where its audio stops (s)
@@ -331,9 +438,12 @@ impl Transcription<'_> {
                         self.eou_tried_to = b;
                         let p = if share && self.ctx == 0 {
                             // the turn as a decoding hears it (long silences cut), up to this point of the pause
-                            let (mut x, map) = compress(self.audio_slice(self.open0, b), self.vf_slice(self.open0, b), self.open0 as i64);
+                            let (mut x, map) = compress(self.audio_slice(start, b), self.vf_slice(start, b), start as i64);
                             x.truncate(map.len() * FR as usize);
-                            let e = self.m.asr.encode_audio(&x, self.lang);
+                            let front = self.refinement.as_ref()
+                                .filter(|_| start == 0 && map.len() == b)
+                                .map_or(&[][..], |r| r.prefix(&x));
+                            let e = self.m.asr.encode_prefix(&x, self.lang, front);
                             let p = e.as_ref().and_then(|(enc, te)| self.m.asr.head_on(enc, *te, self.lang).1);
                             if p.is_some_and(|p| p > 0.5) {
                                 pre = e.map(|e| (map, e));
@@ -341,7 +451,7 @@ impl Transcription<'_> {
                             }
                             p
                         } else {
-                            let from = self.open0.max(b.saturating_sub(750));
+                            let from = start.max(b.saturating_sub(750));
                             self.m.eou(self.audio_slice(from, b), self.lang)
                         };
                         if p.is_some_and(|p| p > 0.5) {
@@ -362,23 +472,41 @@ impl Transcription<'_> {
             }
             let full = !end && b >= cap_end && (b < n || !self.audio_eof); // cut short: more speech may follow
             let last = !end && self.audio_eof && b >= n; // the audio ends inside the sentence
-            let a = self.open0.saturating_sub(self.ctx).max(self.base_frame);
+            let a = start.saturating_sub(self.ctx).max(self.base_frame);
             let cg = self.ctx_graph.as_ref();
-            let (mut tk, map) = match pre {
-                Some((map, (enc, te))) => (self.m.asr.search(&enc, te, self.lang, self.beam, false, cg), map),
+            // Keep the exact second-pass frames available for locating missing words.
+            // A cached refinement remains borrowed, including on the retry path.
+            let owned;
+            let (mut map, encoded) = match pre {
+                Some((map, e)) => {
+                    owned = e;
+                    (map, Some((owned.0.as_slice(), owned.1)))
+                }
                 None => {
                     let (x, map) = compress(self.audio_slice(a, b), self.vf_slice(a, b), a as i64);
-                    (self.m.asr.full(&x, self.lang, self.beam, false, cg), map)
+                    let saved = self.refinement.as_ref().filter(|_| a == 0 && map.len() == b);
+                    if let Some(e) = saved.and_then(|r| r.encoded(&x)) {
+                        (map, Some(e))
+                    } else if let Some(e) = self.m.asr.encode_audio(&x, self.lang) {
+                        owned = e;
+                        (map, Some((owned.0.as_slice(), owned.1)))
+                    } else {
+                        (map, None)
+                    }
                 }
             };
-            if tk.is_empty() && self.open0 == 0 && !full && b <= 150 {
-                if let Some(stop) = short_turn_end(self.vf_slice(a, b)) {
-                    // The compression map includes any trimmed leading quiet.
-                    // Use only its prefix so retry timestamps stay aligned.
-                    let (x, _) = compress(self.audio_slice(a, b), self.vf_slice(a, b), a as i64);
-                    let frames = map.partition_point(|&frame| frame < (a + stop) as i64);
-                    let retry = self.m.asr.full(&x[..frames * FR as usize], self.lang, self.beam, false, cg);
+            let mut tk = encoded.map_or_else(Vec::new, |(enc, t)| self.search_piece(enc, t));
+            // The input buffer advances across pure silence. Bound the retry by
+            // speech turns, independently of the global clock and push sizes.
+            let first_piece = self.first_piece;
+            self.first_piece = false;
+            if first_piece && blank(&tk) && !full {
+                if let Some(window) = short_turn_window(self.vf_slice(a, b), a) {
+                    // A short contiguous window needs no compression or copy.
+                    let retry = self.m.asr.full(self.audio_slice(window.start, window.end),
+                        self.lang, self.beam, SearchMode::File, cg);
                     if words(&self.m.asr.pieces, &retry, 0.0).len() == 1 {
+                        map = window.map(|i| i as i64).collect();
                         tk = retry;
                     }
                 }
@@ -389,8 +517,25 @@ impl Transcription<'_> {
                 tk.iter().map(|t| Token { frame: map[(t.frame as usize).min(map.len() - 1)] as u32, ..*t }).collect()
             };
             // the left context's own words are dropped
-            let o0 = (self.open0 as i64 * FR) as f64 / SR as f64 - 0.02;
+            let o0 = (start as i64 * FR) as f64 / SR as f64 - 0.02;
             let mut ws: Vec<W> = words(&self.m.asr.pieces, &tk, 0.0).into_iter().filter(|w| w.t >= o0).collect();
+            #[cfg(feature = "c-api")]
+            // The sentence may have ended before EOF. A quiet remainder
+            // of the recording must not hide a missing final name.
+            if self.audio_eof && self.ctx == 0 && !full && b <= 200
+                && (b == n || (eou && n - b <= LONG && !self.vf_slice(b,n).iter().any(|&v| v))) {
+                if let Some(recovery) = &self.recovery {
+                    // Never treat a compressed pause as a continuous word.
+                    let original = encoded.filter(|_| {
+                        map.iter().enumerate().all(|(i, &v)| v == (a + i) as i64)
+                    });
+                    let missing = self.last_end == 0.0 && ws.is_empty() && recovery.tentative_tail(a);
+                    recovery.check(self, &mut ws, a, b, original);
+                    if missing && !ws.is_empty() {
+                        self.missing_opening = true;
+                    }
+                }
+            }
             if let (Some(t), Some(w)) = (heard, ws.last_mut()) {
                 heard_until(w, t);
             }
@@ -406,10 +551,12 @@ impl Transcription<'_> {
                     // the audio ends inside the sentence, with no mark or a plain full stop: the end-of-turn head (as
                     // live, on the turn with at least 0.24 s of silence after it) gives a full stop if the speaker had
                     // finished, "..." if not
-                    let from = self.open0.max(b.saturating_sub(750));
+                    let from = start.max(b.saturating_sub(750));
                     let mut turn = self.audio_slice(from, b).to_vec();
                     turn.resize(turn.len() + (PAD as usize - quiet.min(PAD as usize)) * FR as usize, 0.0);
-                    if let (Some(p), Some(w)) = (self.m.eou(&turn, self.lang), ws.last_mut()) {
+                    let p = self.refinement.as_ref().filter(|_| from == 0)
+                        .and_then(|r| r.probability(&turn)).or_else(|| self.m.eou(&turn, self.lang));
+                    if let (Some(p), Some(w)) = (p, ws.last_mut()) {
                         w.w = close(&w.w, p > 0.5, &self.m.asr.langs[self.lang]);
                     }
                 }
@@ -420,6 +567,7 @@ impl Transcription<'_> {
                 let j = longest_pause(&ws).unwrap_or(ws.len() - 2);
                 (j + 1, cut(&ws, j), (4 * SR / FR) as usize)
             };
+            self.refinement = None;
             let next = next.max(self.open0 + 1);
             ws.truncate(keep);
             if ws.is_empty() {

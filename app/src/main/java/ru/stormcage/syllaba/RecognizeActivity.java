@@ -101,7 +101,7 @@ public final class RecognizeActivity extends MainActivity {
         body.setPadding(d(18),d(12),d(18),d(16));
         LinearLayout row=row();
         ImageView mark=new ImageView(this);
-        mark.setImageResource(android.R.drawable.ic_btn_speak_now);
+        mark.setImageResource(R.drawable.ic_syllaba);
         row.addView(mark,d(36),d(36));
         spacer(row,10);
         TextView title=txt(search?"Голосовой поиск":"Голосовой ввод",19,ink,true);

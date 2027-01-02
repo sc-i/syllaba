@@ -179,6 +179,9 @@ def read_output(lines, live, samples):
     for word in words:
         if not isinstance(word.get("text"), str) or not isinstance(word.get("join", False), bool):
             raise Failure("Некорректный формат слова.")
+        if word.get("missingOpening", False) is not False:
+            # There is no confirmation step before a CLI export.
+            raise Failure("Не удалось проверить начало записи. Повторите запись или задайте язык явно.")
     return {"text": transcript(words), "language": stats[1], "samples": samples,
             "refined": int(stats[3]), "words": words}
 

@@ -25,6 +25,11 @@ pub struct W {
 /// The model's end-of-utterance token (v5.6): not text.
 pub const EOU_TOKEN: u32 = 12;
 
+/// An end-of-turn marker alone carries no spoken text.
+pub(crate) fn blank(tokens: &[Token]) -> bool {
+    tokens.iter().all(|t| t.id == EOU_TOKEN)
+}
+
 /// Pieces -> words; "▁" starts a word, punctuation sticks to the word before. `t0`: time of frame 0 (s).
 pub fn words(pieces: &[String], tk: &[Token], t0: f64) -> Vec<W> {
     let mut out: Vec<W> = Vec::new();
@@ -317,6 +322,14 @@ pub fn balance_quotes(ws: Vec<W>) -> Vec<W> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_end_markers_are_blank() {
+        let marker = Token { id: EOU_TOKEN, frame: 2, logp: 0.0 };
+        assert!(blank(&[]));
+        assert!(blank(&[marker, marker]));
+        assert!(!blank(&[Token { id: 33, ..marker }, marker]));
+    }
 
     fn bq(s: &str) -> String {
         let ws = s.split(' ').map(|w| W { w: w.into(), ..W::default() }).collect();
