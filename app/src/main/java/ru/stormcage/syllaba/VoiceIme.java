@@ -81,7 +81,7 @@ public final class VoiceIme extends InputMethodService implements Engine.Listene
     private final ReviewTyping reviewTyping=new ReviewTyping();
     private CommittedEdit committed;
     private String committedPackage, committedText;
-    private boolean holding, unverified;
+    private boolean holding, unverified, missingOpening, retainedLive;
     private final ReviewCaret.Range reviewRange = new ReviewCaret.Range();
     private ReviewRetake retake;
     private PassDiff.Alternatives alternatives;
@@ -1025,7 +1025,10 @@ public final class VoiceIme extends InputMethodService implements Engine.Listene
             detail = SelectionGuard.label(selection,privateSession || hidden);
         }
         if (interrupted) detail = "Запись прервана · проверьте текст";
-        if (unverified) detail = "Повторная проверка не удалась";
+        if (unverified) detail = missingOpening ? "Начало не проверено · сверьте текст"
+            : "Повторная проверка не удалась";
+        if (retainedLive && versions != null && !manuallyEdited && "review".equals(phase))
+            detail = "Пропали слова · «Сравнить текст»";
         if (rejected != null)
             detail = rejected == DraftCheck.Result.SHORTENED ? "Поле заполнено"
                 : rejected == DraftCheck.Result.REJECTED ? "Поле не приняло текст" : "Поле изменилось";
@@ -1860,6 +1863,7 @@ public final class VoiceIme extends InputMethodService implements Engine.Listene
                 return;
             }
             ReviewEdits.State before=reviewState();
+            retainedLive=false;
             draft=distinct.get(i-whole);preparedSelection=false;manuallyEdited=false;choosingVersion=true;
             prepareReview();
             choosingVersion=false;
@@ -1960,7 +1964,14 @@ public final class VoiceIme extends InputMethodService implements Engine.Listene
     public void silence(float fraction) {
         if (panel != null && same() && phase.equals("listening")) panel.silence(fraction);
     }
+    @Override public void missingOpening(String text) {
+        showUnverified(text, true);
+    }
     @Override public void unverified(String text) {
+        showUnverified(text, false);
+    }
+    private void showUnverified(String text, boolean openingLost) {
+        missingOpening = openingLost;
         afterPreview = AfterPreview.NONE;
         unverified = true;
         review = true;
@@ -1979,7 +1990,14 @@ public final class VoiceIme extends InputMethodService implements Engine.Listene
         if (!unverified && !interrupted) timing.done();
         reviewEdits.clear();
         versions=unverified || interrupted?null:FinalText.versions(this,draft,text,personal);
-        draft=versions==null?text:versions.rendered;
+        // Keep both originals available in Compare. Do not silently replace
+        // a longer live transcript with the shortened response on auto-insert.
+        retainedLive=!review && !profile.copyOnly && versions!=null && versions.choice==null
+            && !FinalText.onlyCommands(this) && PassDiff.lostWords(versions.live,versions.checked);
+        if (retainedLive) {
+            review=true;
+            draft=versions.live;
+        } else draft=versions==null?text:versions.rendered;
         if(draft.isEmpty()){clear(true);reset();toast("Команда не распознана");return;}
         if(draft.trim().isEmpty() || (versions != null && versions.choice != null)) review=true;
         if(profile.copyOnly){

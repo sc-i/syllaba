@@ -28,6 +28,10 @@ final class Engine {
         default void unverified(String text) {
             error(ERROR_CLIENT, "Не удалось проверить запись целиком.");
         }
+        /** The model recovered a reply but could not transcribe the first speaker turn. */
+        default void missingOpening(String text) {
+            unverified(text);
+        }
         /** Fraction of the configured post-speech silence timeout, 0..1. */
         default void silence(float fraction) {}
         void state(String state);
@@ -287,9 +291,10 @@ final class Engine {
             }
             Native.finish(temp);
             configureRefinement(temp,finalPass);
-            String next=new Transcript().refined(Native.refineUntil(temp,null,
+            Transcript segment = new Transcript();
+            String next=segment.refined(Native.refineUntil(temp,null,
                 () -> !paused || stopping() || cancelled || segmentRequest!=2));
-            if(Native.refinedSamples(temp)==pcm.size()) result=next;
+            if(!segment.missingOpening && Native.refinedSamples(temp)==pcm.size()) result=next;
         }catch(Exception|LinkageError ignored){
         }finally{
             if(temp!=0) Native.close(temp);
@@ -300,6 +305,16 @@ final class Engine {
             }
         }
     }
+    private Runnable reviewOnly(String text, boolean missingOpening) {
+        return () -> post(l -> {
+            if(local && personal && recording!=null && Policy.keepInterrupted(context))
+                Policy.interruptedAudio(context,app(),recording.frames);
+            if(retryable()) l.recovered(this);
+            if (missingOpening) l.missingOpening(text);
+            else l.unverified(text);
+        });
+    }
+
     void finishWithTail(){
         if(local && fd==null && !replay && !paused && input.get()==Input.RECORDING && tailMs>0) {
             if(tailSamples<0) tailSamples=tailMs*16;
@@ -424,16 +439,12 @@ final class Engine {
                 if(cancelled) return;
                 // Keep the last successfully parsed draft even if finish failed mid-event.
                 if (fallback.isEmpty()) throw e;
-                String pending = fallback;
-                terminal=()->post(l->{
-                    if(local && personal && recording!=null && Policy.keepInterrupted(context))
-                        Policy.interruptedAudio(context,app(),recording.frames);
-                    if(retryable()) l.recovered(this);
-                    l.unverified(pending);
-                });
+                terminal = reviewOnly(fallback, false);
                 return;
             }
-            if (full.trim().isEmpty())
+            if (transcript.missingOpening && !full.trim().isEmpty())
+                terminal = reviewOnly(full, true);
+            else if (full.trim().isEmpty())
                 failure(timedOut?ERROR_SPEECH_TIMEOUT:ERROR_NO_MATCH, timedOut?"Время ожидания речи истекло":"Не расслышал. Попробуйте ещё раз.");
             else
                 terminal=()->post(l->{

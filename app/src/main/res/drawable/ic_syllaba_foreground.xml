@@ -1,0 +1,20 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="90dp" android:height="90dp"
+    android:viewportWidth="90" android:viewportHeight="90">
+    <!-- The lower stroke forms the cable. The grille is cut through the
+         capsule so the same foreground can be tinted by the launcher. -->
+    <group android:translateX="2" android:translateY="8">
+        <path android:fillColor="#E6BE75"
+            android:pathData="M40.5 21C48 11 36 13 27 17C15 22 10 29 18 31C24 33 37 34 43 40C55 52 22 71 8 67C-4 64 -1 51 14 49C33 46 62 61 65 43L68.8 43C68 65 34 52 16 54C5 55 3 62 12 62C22 62 33 56 38 50C44 42 23 42 14 37C-2 29 22 10 40 9C52 8 53 15 46 24C42 29 37 25 40.5 21Z" />
+        <path android:fillColor="#986131" android:pathData="M31 49.2L38 50.2L33.4 54.6L27 53.8Z" />
+        <path android:fillColor="#FBD992" android:pathData="M40.5 21C37 25 42 29 46 24C51 17 51 13 48 11C45 9 42 9 39 9.2C45 10 46 14 40.5 21Z" />
+        <group android:rotation="10" android:pivotX="67" android:pivotY="44">
+            <path android:strokeColor="#F08C60" android:strokeWidth="4.3"
+                android:strokeLineCap="round" android:pathData="M51.5 27C51.5 50 82.5 50 82.5 27" />
+            <path android:fillColor="#F08C60" android:fillType="evenOdd"
+                android:pathData="M57 18C57 4 77 4 77 18V28C77 42 57 42 57 28Z M61 16h3.5a1.4 1.4 0 0 1 0 2.8h-3.5a1.4 1.4 0 0 1 0 -2.8Z M69.5 16h3.5a1.4 1.4 0 0 1 0 2.8h-3.5a1.4 1.4 0 0 1 0 -2.8Z M61 22h3.5a1.4 1.4 0 0 1 0 2.8h-3.5a1.4 1.4 0 0 1 0 -2.8Z M69.5 22h3.5a1.4 1.4 0 0 1 0 2.8h-3.5a1.4 1.4 0 0 1 0 -2.8Z M61 28h3.5a1.4 1.4 0 0 1 0 2.8h-3.5a1.4 1.4 0 0 1 0 -2.8Z M69.5 28h3.5a1.4 1.4 0 0 1 0 2.8h-3.5a1.4 1.4 0 0 1 0 -2.8Z" />
+            <path android:fillColor="#FFB777"
+                android:pathData="M57 18C57 4 77 4 77 18C74 11 62 10 57 18Z" />
+        </group>
+    </group>
+</vector>

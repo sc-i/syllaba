@@ -4,18 +4,20 @@ Dictate a note on Android or speak directly into a message. If one word comes ou
 
 [Get started · Русский / English](https://sc-i.github.io/syllaba/) · [Downloads and checksums](https://github.com/sc-i/syllaba/releases) · [Language packs](https://sc-i.github.io/syllaba/#languages) · [Linux and macOS](#transcribe-a-file)
 
-## New in 0.12
+## New in 0.13
 
-Set up dictation on first launch, correct a word by voice while reviewing a draft, and move the cursor by sliding along the spacebar. Android uses a lighter decoder for live text. If a short spoken turn produces no words, Syllaba retries with less trailing silence. The full recording still goes through the final pass.
+- **Mixed-language dictation.** Try “Открой GitHub и Android Studio” in Auto. During the final check, Syllaba can revisit short stretches of audio where an English name may have disappeared. Short replies and unfamiliar names can still be missed.
+- **Live text and review.** Follow the words as they arrive, watch the pause indicator count down and review changes after the final pass. You can still select a word and dictate it again before inserting anything.
+- **Android appearance.** The new microphone icon, recording controls and draft view follow the selected appearance. Open Settings to change it.
 
 ## Your first recording
 
-1. **Install on Android 8 or later.** Find `Syllaba-0.12.0.apk` in the [release assets](https://github.com/sc-i/syllaba/releases) and compare its SHA-256 with the entry in the same release’s `SHA256SUMS`. If the signed APK is missing, wait for it. The unsigned build from CI cannot be installed.
+1. **Install on Android 8 or later.** Find `Syllaba-0.13.0.apk` in the [release assets](https://github.com/sc-i/syllaba/releases) and compare its SHA-256 with the entry in the same release’s `SHA256SUMS`. If the signed APK is missing, wait for it. The unsigned build from CI cannot be installed.
 2. **Open Syllaba.** The app’s controls are in Russian. On a fresh install, tap **Посмотреть пример** for a sample that uses no microphone, or **Пропустить** to go straight to the editor. After an update you can open the same walkthrough under **Настройки → Быстрая настройка** (Settings → Quick setup).
 3. **Tap the microphone in the editor.** Grant microphone access if asked, then tap again. Wait for **Слушаю** (Listening) and say “Meet me by the fountain at six.” If the microphone is hidden, dismiss the on-screen keyboard.
 4. **Tap the square to stop.** Syllaba checks the whole recording again. Words and punctuation may change. Edit the result and tap **Копировать** (Copy). You can paste it into a chat without enabling Syllaba as a keyboard.
 
-**Updating from 0.11.0?** The public APKs for 0.11.0 and 0.12.0 share the same package ID and Android Debug test certificate. Install the update over the current app. If Android rejects it, keep the current installation. Uninstalling can erase local data.
+**Updating from 0.11 or 0.12?** The public APKs for 0.11.0, 0.12.0 and 0.13.0 share the same package ID and Android Debug test certificate. Install the update over the current app. If Android rejects it, keep the current installation. Uninstalling can erase local data.
 
 ## Dictate into another app
 

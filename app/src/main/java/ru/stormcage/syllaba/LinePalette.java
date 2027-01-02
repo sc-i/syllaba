@@ -1,40 +1,47 @@
 package ru.stormcage.syllaba;
 
-/** Syllaba Line 0.12.0-design.1. Indices 0..2 are the existing explicit user choices. */
+/** Paper and Night. Indices 0..2 are the existing explicit user choices. */
 class LinePalette {
     static final int LINE = 3;
-    static final int SPARK = 0xffff8456;
+    static final int BRASS = 0xffc9a35c;
+    final int metal, star, mint, hot, mauve, edge;
     private static final int WHITE = 0xffffffff, BLACK = 0xff000000;
     private static final int[][] GROUND = {
-        {0xfff2f2f6, 0xffe9f1fb, 0xfff6f1e7, 0xfff9f8f2},
-        {0xff101013, 0xff0a1322, BLACK, 0xff0e1924}
+        {0xfff2f2f6, 0xffe9f1fb, 0xfff6f1e7, 0xfff1ece0},
+        {0xff101013, 0xff0a1322, BLACK, 0xff0d1626}
     };
     private static final int[][] TEXT = {
-        {0xff19191d, 0xff143460, 0xff502e22, 0xff122a39},
-        {0xfff7f7fa, 0xffd2e8ff, 0xffffead3, 0xfff3f6f5}
+        {0xff19191d, 0xff143460, 0xff502e22, 0xff1b2436},
+        {0xfff7f7fa, 0xffd2e8ff, 0xffffead3, 0xffede9e0}
     };
     final boolean night;
     final int background, surface, alternate, ink, muted, accent, onAccent, danger, warning, focus, line, selection;
 
     static int defaultGround(boolean night) { return GROUND[night ? 1 : 0][LINE]; }
-    static int primary(boolean night) { return night ? 0xff9bc5ff : 0xff1057ba; }
+    static int primary(boolean night) { return night ? 0xff7cc8e8 : 0xff24658a; }
 
     LinePalette(boolean night, int ground, int text, int color, int revealPercent) {
         this.night = night;
+        metal = night ? BRASS : 0xff7a5a20;
+        star = primary(night);
+        hot = night ? 0xffe2875a : 0xff963e1a;
+        mint = night ? 0xff8fc7b9 : 0xff2f6a5f;
+        mauve = night ? 0xffc99ac6 : 0xff87457f;
+        edge = night ? 0xff7284a0 : 0xff847961;
         int i = night ? 1 : 0;
         background = GROUND[i][ground];
         ink = TEXT[i][text];
         if (ground == LINE) {
-            surface = night ? 0xff172633 : WHITE;
-            alternate = night ? 0xff1c2c3b : 0xfff0f1ec;
+            surface = night ? 0xff121e33 : 0xfff8f5ec;
+            alternate = night ? 0xff14233f : 0xffeadfc6;
         } else {
             surface = night ? mix(background, WHITE, ground == 2 ? 8 : 7) : WHITE;
             alternate = mix(surface, night ? WHITE : BLACK, night ? 8 : 6);
         }
-        muted = night ? 0xffb4c7d3 : 0xff465c69;
+        muted = night ? 0xffa5adbb : 0xff495467;
         danger = night ? 0xffffb6ac : 0xffaa272b;
-        warning = night ? 0xffffc786 : 0xff904006;
-        line = night ? 0xff374955 : 0xffd3dcd9;
+        warning = night ? 0xffffc786 : 0xff963e1a;
+        line = night ? 0xff2a3a55 : 0xffcdbf9c;
         focus = night ? 0xffc1deff : 0xff104694;
         accent = readable(color | BLACK, revealPercent);
         selection = mix(surface,accent,24);

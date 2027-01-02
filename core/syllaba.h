@@ -33,6 +33,10 @@ int syllaba_refine_beam(syllaba_session *, int width, char *err, size_t n);
  * full-pass audio, including language detection. Off by default. Returns the
  * applied gain (1..16), or 0 with no change on error. */
 float syllaba_refine_quiet(syllaba_session *, int enabled, char *err, size_t n);
+/* Refinement returns a JSON word array. If its first word carries
+ * "missingOpening":true, only a trailing reply was recovered. It is
+ * review-only, never a complete result to insert or submit automatically.
+ * The same rule applies to the progress and cancellation variants. */
 const char *syllaba_refine(syllaba_session *, char *, size_t);
 /* Synchronous, on the decoding thread. Progress is decoded PCM samples, not bytes fed. */
 typedef void (*syllaba_progress_fn)(void *user, size_t decoded);

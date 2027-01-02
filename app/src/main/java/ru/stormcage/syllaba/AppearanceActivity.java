@@ -53,6 +53,17 @@ public final class AppearanceActivity extends SettingsPage {
             }
         });
         add(modes,group,WRAP,0);
+        divider(modes);
+        Switch orbit = new Switch(this);
+        orbit.setContentDescription("Упрощённая графика · Орбита");
+        orbit.setChecked(appearance.orbit);
+        orbit.setOnCheckedChangeListener((button, checked) -> {
+            Prefs.get(this).edit().putBoolean(Appearance.ORBIT,checked).apply();
+            draw();
+        });
+        LinearLayout artwork=entry(modes,"Упрощённая графика",
+            orbit.isChecked() ? "Орбита · одна линия" : "Обсерватория · переливы голоса",orbit,orbit::toggle);
+        switchRow(artwork,orbit,Appearance.ORBIT);
         palette(false);
         palette(true);
     }
@@ -88,7 +99,7 @@ public final class AppearanceActivity extends SettingsPage {
             Prefs.get(this).edit().putBoolean(key,checked).apply();
             draw();
         });
-        LinearLayout row=entry(options,"Системный акцент",system.isChecked() ? "Цвет Android с поправкой на контраст" : "Синий Syllaba",
+        LinearLayout row=entry(options,"Системный акцент",system.isChecked() ? "Цвет Android с поправкой на контраст" : "Голубой акцент Syllaba",
             system, system::toggle);
         switchRow(row,system,key);
         choice(options,name,"Фон",Appearance.key(night,"background"),Appearance.BACKGROUNDS[i],colors.background);

@@ -145,6 +145,12 @@ class DesktopChecks(unittest.TestCase):
         self.assertNotIn("Добрый", log)
         self.assertNotIn("Черновик", log)
 
+    def test_review_only_reply_is_not_exported(self):
+        partial = OUTPUT.replace('refined: [{', 'refined: [{"missingOpening":true,')
+        self.assertNotEqual(partial, OUTPUT)
+        self.assertRejected(output=partial)
+        self.assertRejected("--json", output=partial)
+
     def test_incomplete_or_failed_pass(self):
         self.assertRejected(status=1)
         for invalid in ("", OUTPUT.split("primary=")[0], OUTPUT.replace("refined=32000", "refined=0"),

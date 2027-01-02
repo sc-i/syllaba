@@ -11,14 +11,18 @@ final class SpeechProgressView extends View {
     static final String QUIET_HINT="Автостоп · можно продолжать";
     private final Paint brush=new Paint(Paint.ANTI_ALIAS_FLAG);
     private final ProgressTimeline timeline=new ProgressTimeline();
-    private int color;
+    private int color, quietColor;
 
     SpeechProgressView(Context context,int accent) {
         super(context);
-        color=accent;
+        tint(accent);
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
     }
-    void tint(int accent) { color=accent; invalidate(); }
+    void tint(int accent) {
+        color=accent;
+        quietColor=Appearance.current(getContext()).metal;
+        invalidate();
+    }
     void reset() {
         if (!timeline.visible()) return;
         timeline.clear();
@@ -31,7 +35,17 @@ final class SpeechProgressView extends View {
         if (before || timeline.visible()) invalidate();
         return timeline.counting();
     }
+    void beginPass() {
+        if (timeline.visible() && !timeline.counting()) return;
+        timeline.beginPass();
+        invalidate();
+    }
     void progress(float fraction) {
+        if (!Float.isFinite(fraction) || fraction<0) {
+            // Unknown work has no numeric position. Never animate a guessed one.
+            if (!timeline.waiting()) { timeline.clear(); beginPass(); }
+            return;
+        }
         timeline.checked(fraction,SystemClock.uptimeMillis(),isShown() && PanelSettingsActivity.motion(getContext()));
         invalidate();
     }
@@ -39,11 +53,19 @@ final class SpeechProgressView extends View {
         if (!timeline.visible()) return;
         long now=SystemClock.uptimeMillis();
         float w=getWidth(), h=getHeight(), r=h/2f;
-        brush.setColor(color);
+        int tone=timeline.counting()?quietColor:color;
+        brush.setColor(tone);
         brush.setAlpha(40);
         canvas.drawRoundRect(0,0,w,h,r,r,brush);
+        if (timeline.waiting()) {
+            brush.setColor(tone);
+            brush.setStrokeWidth(Math.max(1f, h*.44f));
+            for (float x=0, step=Math.max(2f,h*2); x+h<w; x+=step)
+                canvas.drawLine(x,h,x+h,0,brush);
+            return;
+        }
         float fill=w*timeline.at(now);
-        brush.setColor(color);
+        brush.setColor(tone);
         if (fill>0) {
             float x=getLayoutDirection()==LAYOUT_DIRECTION_RTL?w-fill:0;
             canvas.drawRoundRect(x,0,x+fill,h,r,r,brush);

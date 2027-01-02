@@ -1,28 +1,71 @@
 <!doctype html>
 <html lang="ru"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="description" content="Голосовой ввод на Android и расшифровка записей на компьютере без отправки звука на сервер.">
 <title>Syllaba — голосовой ввод без интернета</title>
+<link rel="icon" type="image/svg+xml" href="syllaba.svg">
 <link rel="stylesheet" href="style.css"><script src="app.js"></script></head>
 <body id="top">
-<header><a class="brand" href="#top"><svg viewBox="0 0 42 40" aria-hidden="true"><path d="M4 20v3m8-13v19m8-24v30m8-21v12m8-9v3"/><circle cx="36" cy="30" r="3"/></svg>Syllaba</a>
+<header><a class="brand" href="#top"><svg viewBox="0 0 90 90" aria-hidden="true" fill="none" stroke-linecap="round">
+    <g transform="translate(2 8)">
+      <path d="M40.5 21C48 11 36 13 27 17C15 22 10 29 18 31C24 33 37 34 43 40C55 52 22 71 8 67C-4 64 -1 51 14 49C33 46 62 61 65 43L68.8 43C68 65 34 52 16 54C5 55 3 62 12 62C22 62 33 56 38 50C44 42 23 42 14 37C-2 29 22 10 40 9C52 8 53 15 46 24C42 29 37 25 40.5 21Z" fill="var(--metal)"/>
+      <g transform="rotate(10 67 44)">
+        <path d="M51.5 27C51.5 50 82.5 50 82.5 27" stroke="var(--hot)" stroke-width="4.3"/>
+        <path d="M57 18C57 4 77 4 77 18V28C77 42 57 42 57 28Z M61 16h3.5a1.4 1.4 0 0 1 0 2.8h-3.5a1.4 1.4 0 0 1 0 -2.8Z M69.5 16h3.5a1.4 1.4 0 0 1 0 2.8h-3.5a1.4 1.4 0 0 1 0 -2.8Z M61 22h3.5a1.4 1.4 0 0 1 0 2.8h-3.5a1.4 1.4 0 0 1 0 -2.8Z M69.5 22h3.5a1.4 1.4 0 0 1 0 2.8h-3.5a1.4 1.4 0 0 1 0 -2.8Z M61 28h3.5a1.4 1.4 0 0 1 0 2.8h-3.5a1.4 1.4 0 0 1 0 -2.8Z M69.5 28h3.5a1.4 1.4 0 0 1 0 2.8h-3.5a1.4 1.4 0 0 1 0 -2.8Z" fill="var(--hot)" fill-rule="evenodd"/>
+      </g>
+    </g>
+  </svg>Syllaba</a>
 <nav><a href="#start" data-en="Get started">Как начать</a><a href="#faq" data-en="Questions">Вопросы</a><a href="#releases" data-en="Releases">Версии</a></nav>
 <div class="locale"><button lang="ru" aria-label="Русский" data-lang="ru">RU</button><button lang="en" aria-label="English" data-lang="en">EN</button></div></header>
 <main><section class="hero"><div>
 <div class="eyebrow" data-en="Offline dictation">Диктовка без интернета</div>
 <h1><span data-en="Just speak.">Вы говорите.</span> <em data-en="Get text.">Текст готов.</em></h1>
 <p class="lead" data-en="Dictate a message on Android. If you change your mind, select one word and say it again. Review the sentence before it goes into your chat.">Надиктуйте сообщение на Android. Передумали? Выделите одно слово и произнесите замену. Проверьте фразу перед вставкой в чат.</p>
-<div class="actions"><a class="cta" href="__APK__"><span data-en="Download for Android">Скачать для Android</span> ↓</a><a href="#desktop" data-en="Linux &amp; macOS ↓">Linux и macOS ↓</a></div>
+<div class="actions">
+<a class="cta" href="__APK__"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg><span data-en="Download for Android">Скачать для Android</span></a>
+<a href="#desktop" data-en="Linux &amp; macOS ↓">Linux и macOS ↓</a>
+</div>
 <p class="fine">Android 8+ · APK__LATEST__ <span data-en="__SIGN_EN__">__SIGN_RU__</span></p>
 </div>
-<figure id="preview"><figcaption><span data-en="Preview">Пример работы</span><span data-en="Microphone off">Без микрофона</span></figcaption>
-<div class="paper" aria-live="polite" aria-atomic="true"><div class="row"><span id="scene">Диктуйте</span><span id="counter">01 / 03</span></div>
-<div class="phrase"><span id="phrase">Встретимся в шесть.</span><b aria-hidden="true"></b></div>
-<svg viewBox="0 0 420 86" aria-hidden="true"><path d="M0 43H420"/><g id="bars"></g></svg></div>
-<div class="transport"><button id="play">Смотреть</button><div class="steps"><button data-frame="0" aria-label="1"></button><button data-frame="1" aria-label="2"></button><button data-frame="2" aria-label="3"></button></div><button id="next" data-en="Next →">Дальше →</button></div></figure></section>
-<section id="start"><div><div class="eyebrow">Android · 0.12.0</div>
+<figure id="preview" data-step="0">
+  <figcaption>
+    <span data-en="Preview">Пример работы</span>
+    <span class="privacy"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 3l18 18M9 5a3 3 0 0 1 6 0v6M9 9v2a3 3 0 0 0 4 3M5 10v1a7 7 0 0 0 11 6M19 10v1a7 7 0 0 1-.7 3M12 18v4m-3 0h6"/></svg><span data-en="Microphone off">Без микрофона</span></span>
+  </figcaption>
+  <div class="rule" aria-hidden="true"></div>
+  <svg class="signature" viewBox="0 0 360 172" aria-hidden="true">
+    <defs>
+      <linearGradient id="ink" gradientUnits="userSpaceOnUse" x1="0" x2="312" y1="75" y2="92">
+        <stop offset="0" class="mint"/><stop offset=".34" class="star"/><stop offset=".57" class="mauve"/><stop offset=".79" class="metal"/><stop offset="1" class="hot"/>
+      </linearGradient>
+      <linearGradient id="echo" gradientUnits="userSpaceOnUse" x1="0" x2="312" y1="75" y2="92">
+        <stop offset="0" class="mint"/><stop offset=".34" class="mauve"/><stop offset=".57" class="metal"/><stop offset="1" class="hot"/>
+      </linearGradient>
+    </defs>
+    <g id="threads" fill="none" stroke-linecap="round"></g>
+    <circle cx="314" cy="85" r="4.8"/>
+    <path d="M325 85H360"/>
+  </svg>
+  <div class="sample" aria-live="polite" aria-atomic="true">
+    <div class="row"><div class="reserve"><span id="scene">Диктуйте</span></div><span id="counter">01 / 03</span></div>
+    <div class="reserve sentence"><div id="phrase">Встретимся в шесть.</div></div>
+  </div>
+  <div class="transport">
+    <button id="play"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
+      <path class="start" d="M6 4v16l13-8Z"/><path class="pause" d="M8 5v14m8-14v14"/>
+      <path class="again" d="M4 4v6h6M4 10a8 8 0 1 1 1 7"/>
+    </svg><span class="reserve"><span id="play-label">Смотреть</span></span></button>
+    <div class="steps">
+      <button data-frame="0" aria-label="1"></button>
+      <button data-frame="1" aria-label="2"></button>
+      <button data-frame="2" aria-label="3"></button>
+    </div>
+    <button id="next" data-en="Next →">Дальше →</button>
+  </div>
+</figure></section>
+<section id="start"><div><div class="eyebrow">Android__LATEST__</div>
 <h2 data-en="Your first message">Первое сообщение</h2>
 <p data-en="Start in the editor. You can dictate without an account or a new keyboard. The app’s controls are in Russian.">Начните в редакторе Syllaba. Для диктовки не нужно заводить аккаунт или менять клавиатуру.</p>
 <a class="guide" href="#keyboard" data-en="Set up the voice keyboard ↓">Подключить голосовую клавиатуру ↓</a></div>
@@ -55,7 +98,7 @@
 <p data-en="Syllaba recognizes speech on the device. Audio storage and text history are off by default. The receiving app sees inserted text and can see live drafts. Copying sends text to the clipboard. Dictation is disabled in fields Android marks as passwords.">Syllaba распознаёт речь на устройстве. Изначально сохранение записей и история текста отключены. Приложение получает вставленный текст и может видеть черновик. При копировании текст попадает в системный буфер обмена. В полях пароля диктовка отключена.</p>
 <p data-en="When you download a language pack, Hugging Face receives a request for the file. The request contains no audio or transcript.">При загрузке языкового пакета Hugging Face получает запрос файла. В нём нет записи или распознанного текста.</p></details>
 <details id="languages"><summary data-en="Which languages are supported?">Какие языки поддерживаются?</summary><h3 data-en="Included on phone and computer">Встроены на телефоне и компьютере</h3><p data-en="English, Russian, Ukrainian">Английский, русский, украинский</p><h3 data-en="Optional Android packs">Дополнительные пакеты Android</h3><p data-en="Auto starts with Russian and English. Choose languages from one pack in «Настройки → Язык диктовки». You can download a pack or import its original .tzf.gz file. Quality varies. Short names and mixed-language speech may need correction.">Изначально «Авто» выбирает между русским и английским. В разделе «Настройки → Язык диктовки» выберите языки из одного пакета. Пакет можно скачать или установить из исходного файла .tzf.gz. Качество зависит от языка. Имена и слова на другом языке иногда нужно исправлять.</p><p id="packs" data-codes="__PACKS__"></p></details>
-<details><summary data-en="How can I verify a download?">Как проверить скачанный файл?</summary><p data-en="Compare the file’s SHA-256 with the checksum in the matching release. Versions 0.11.0 and 0.12.0 use the same Android Debug test certificate. Install the update over the current app. If Android rejects it, keep your installation to preserve local data.">Сравните SHA-256 файла с контрольной суммой его версии. APK 0.11.0 и 0.12.0 подписаны одним тестовым сертификатом Android Debug. Устанавливайте обновление поверх текущей версии. Если Android отклоняет его, сохраните установленное приложение, чтобы не потерять данные.</p><a href="#releases" data-en="Find checksums ↓">Контрольные суммы ↓</a></details>
+<details><summary data-en="How can I verify a download?">Как проверить скачанный файл?</summary><p data-en="Compare the file’s SHA-256 with the checksum in the matching release. Versions 0.11.0, 0.12.0 and 0.13.0 use the same Android Debug test certificate. Install the update over the current app. If Android rejects it, keep your installation to preserve local data.">Сравните SHA-256 файла с контрольной суммой его версии. APK 0.11.0, 0.12.0 и 0.13.0 подписаны одним тестовым сертификатом Android Debug. Устанавливайте обновление поверх текущей версии. Если Android отклоняет его, сохраните установленное приложение, чтобы не потерять данные.</p><a href="#releases" data-en="Find checksums ↓">Контрольные суммы ↓</a></details>
 </div></section>
 <section id="releases"><h2 data-en="Release history">История версий</h2><div>__HISTORY__</div></section>
 </main><footer><strong>Syllaba</strong><a href="https://github.com/sc-i/syllaba" data-en="Source code ↗">Исходный код ↗</a><a href="https://github.com/sc-i/syllaba/blob/main/NOTICE.md" data-en="Licenses ↗">Лицензии ↗</a><a href="#top" data-en="Back to top ↑">Наверх ↑</a></footer></body></html>

@@ -6,8 +6,6 @@ import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.InsetDrawable;
 import android.graphics.drawable.RippleDrawable;
-import android.text.Editable;
-import android.text.style.ForegroundColorSpan;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
@@ -97,14 +95,8 @@ final class AppearanceUpdate {
             if (foreground(color) != color) text.setTextColor(foreground(color));
             if (text instanceof EditText edit) {
                 edit.setHintTextColor(after.muted);
-                Editable value = edit.getText();
-                for (ForegroundColorSpan span : value.getSpans(0, value.length(), ForegroundColorSpan.class)) {
-                    if (span.getForegroundColor() == before.accent) {
-                        int start = value.getSpanStart(span), end = value.getSpanEnd(span), flags = value.getSpanFlags(span);
-                        value.removeSpan(span);
-                        value.setSpan(new ForegroundColorSpan(after.accent), start, end, flags);
-                    }
-                }
+                // The live word reads the new palette in updateDrawState. Even
+                // a foreground matching the previous accent can be user styling.
             }
             for (Drawable d : text.getCompoundDrawablesRelative()) if (d instanceof Icon icon) icon.recolor(this);
         }

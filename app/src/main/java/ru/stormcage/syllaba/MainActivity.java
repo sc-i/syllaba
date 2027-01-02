@@ -25,6 +25,16 @@ public class MainActivity extends Page implements Engine.Listener {
     private View pause, resume, cancel;
     private EditText editor;
     private VoiceControlView voice;
+    private final CaptureClock displayClock = new CaptureClock();
+    private android.text.style.BackgroundColorSpan insertionMark;
+    // Keep styling local to the editable. Draft copies and exports are plain text.
+    private final class PendingWord extends android.text.style.CharacterStyle implements NoCopySpan {
+        @Override public void updateDrawState(TextPaint paint) {
+            paint.setColor(accentColor);
+            paint.setUnderlineText(true);
+        }
+    }
+    private final PendingWord pendingWord = new PendingWord();
     private SpeechProgressView progressRail;
     private CharSequence beforeSilence;
     private Engine engine,retryEngine;
@@ -254,8 +264,13 @@ public class MainActivity extends Page implements Engine.Listener {
         }
         // Oreo will otherwise focus the first EditText and immediately hide
         // the microphone behind the keyboard on a voice-first launch.
-        body.setFocusableInTouchMode(true);
-        body.requestFocus();
+        // With edge-to-edge insets the full-height content may be taller
+        // than the viewport. Focusing it scrolls the first line under the
+        // status bar. Use the small, non-editable header instead. A ScrollView
+        // can pass focus on to the editor when a long page regains the window.
+        View initialFocus=Build.VERSION.SDK_INT>=35 && !returning ? body.getChildAt(0) : body;
+        initialFocus.setFocusableInTouchMode(true);
+        initialFocus.requestFocus();
         editor = new DraftEditor();
         secureDraft(false);
         editor.setTextSize(compact ? 19 : 22);
@@ -266,7 +281,7 @@ public class MainActivity extends Page implements Engine.Listener {
             | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
         editor.setLineSpacing(d(5), 1f);
         editor.setGravity(Gravity.TOP | Gravity.START);
-        editor.setBackground(shape(panelColor, 20, this));
+        editor.setBackground(shape(panelColor, 12, this));
         editor.setPadding(d(16), d(14), d(16), d(14));
         editor.setHint("Здесь появится текст");
         editor.setSaveEnabled(false);
@@ -428,6 +443,7 @@ public class MainActivity extends Page implements Engine.Listener {
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         add(hero, status, WRAP, 0);
         clock = txt("", 14, sub, true);
+        clock.setTypeface(Typeface.MONOSPACE,Typeface.BOLD);
         clock.setFontFeatureSettings("tnum");
         clock.setSingleLine(true);
         title.addView(clock);
@@ -614,13 +630,15 @@ public class MainActivity extends Page implements Engine.Listener {
         timing=new SessionTiming(false);
         timing.start();
         engine = next;
+        clearDictationMarks(editor.getText());
+        if (!prior.isEmpty()) insertionMark = new android.text.style.BackgroundColorSpan((accentColor&0xffffff)|0x45000000);
         if(!prior.isEmpty() && priorStart==priorEnd) {
             // Leave the actual string untouched, including when a user types before the first partial.
             int marker=priorStart<prior.length()?priorStart:priorStart-1;
-            editor.getText().setSpan(new android.text.style.BackgroundColorSpan((accentColor&0xffffff)|0x45000000),
-                marker,marker+1,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            editor.getText().setSpan(insertionMark, ReviewCaret.floor(prior,marker),
+                ReviewCaret.afterEdit(prior,marker+1),Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         } else if(priorEnd>priorStart) {
-            editor.getText().setSpan(new android.text.style.BackgroundColorSpan((accentColor&0xffffff)|0x45000000),
+            editor.getText().setSpan(insertionMark,
                 priorStart,priorEnd,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         }
         phase = "loading";
@@ -637,9 +655,10 @@ public class MainActivity extends Page implements Engine.Listener {
         boolean paused = phase.equals("paused");
         boolean refining = phase.equals("refining");
         if (!"listening".equals(phase)) beforeSilence=null;
-        if (progressRail.counting() ? !"listening".equals(phase) : !refining) progressRail.reset();
+        if (refining) progressRail.beginPass();
+        else if (!progressRail.counting() || !"listening".equals(phase)) progressRail.reset();
         boolean loading = phase.equals("loading");
-        if (!busy) { clock.setTextColor(sub); clock.setText(""); holding = false; voice.level(0); }
+        if (!busy) { displayClock.clear(); clock.setTextColor(sub); clock.setText(""); holding = false; voice.level(0); }
         if (busy) {
             DictationPresentation ui = DictationPresentation.active(phase,holding);
             present(ui);
@@ -1088,6 +1107,7 @@ public class MainActivity extends Page implements Engine.Listener {
         timing.audio(elapsedMs);
         if(!permission()||!allowed()){discard();hint("Доступ к записи отозван");return;}
         voice.level(normalized);
+        if (!displayClock.advance(elapsedMs)) return;
         long remaining=Math.max(0,300000-elapsedMs);
         clock.setText(String.format(Locale.ROOT, "−%02d:%02d", (remaining+999) / 60000, (remaining+999) / 1000 % 60));
         if (elapsedMs >= 285000) clock.setTextColor(accentColor);
@@ -1099,10 +1119,19 @@ public class MainActivity extends Page implements Engine.Listener {
         return returning||words.trim().isEmpty()?words:FinalText.insert(this,left,
             prior.substring(priorStart,priorEnd),right,words,versions!=null && versions.explicit);
     }
+    private void clearDictationMarks(Editable current) {
+        current.removeSpan(pendingWord);
+        if (insertionMark!=null) {
+            current.removeSpan(insertionMark);
+            insertionMark=null;
+        }
+    }
+
     private void showText(String words, int stable) {
         if (words == null || words.isEmpty()) {
             if(editedValue!=null)return;
-            if (!editor.getText().toString().equals(prior)) editor.setText(prior);
+            clearDictationMarks(editor.getText());
+            if (!TextUtils.equals(editor.getText(),prior)) editor.setText(prior);
             editor.setSelection(Math.min(priorEnd, editor.length()));
             return;
         }
@@ -1117,26 +1146,48 @@ public class MainActivity extends Page implements Engine.Listener {
             insertionEnd=Math.max(0,full.length()-right.length());
             stable=Integer.MAX_VALUE;
         }
-        int end=insertionEnd;
-        applying=true;
-        SpannableStringBuilder s=new SpannableStringBuilder(full);
         Editable current = editor.getText();
-        int oldCursor=editor.getSelectionEnd();
-        String old = current.toString(), next = s.toString();
-        int prefix = 0;
-        while (prefix < old.length() && prefix < next.length() && old.charAt(prefix) == next.charAt(prefix)) prefix++;
-        int oldEnd = old.length(), newEnd = next.length();
-        while (oldEnd > prefix && newEnd > prefix && old.charAt(oldEnd - 1) == next.charAt(newEnd - 1)) { oldEnd--; newEnd--; }
-        current.replace(prefix, oldEnd, next.substring(prefix, newEnd));
-        for(android.text.style.BackgroundColorSpan span:current.getSpans(0,current.length(),android.text.style.BackgroundColorSpan.class))
-            current.removeSpan(span);
-        for (ForegroundColorSpan span : current.getSpans(0, current.length(), ForegroundColorSpan.class)) current.removeSpan(span);
-        applying=false;
-        if (stable < placed.length() && start+placed.length()<=current.length()) current.setSpan(new ForegroundColorSpan(accentColor),
-            start + Math.max(0, stable), start + placed.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        int cursor=editedValue!=null && editor.hasFocus() && oldCursor>=0 ? oldCursor:end;
-        editor.setSelection(Math.min(cursor, current.length()));
-        editor.post(() -> editor.bringPointIntoView(Math.min(cursor, editor.length())));
+        int oldCursor=editor.getSelectionEnd(), oldAnchor=editor.getSelectionStart();
+        int prefix=0, oldEnd=current.length(), newEnd=full.length();
+        while (prefix<oldEnd && prefix<newEnd && current.charAt(prefix)==full.charAt(prefix)) prefix++;
+        while (oldEnd>prefix && newEnd>prefix && current.charAt(oldEnd-1)==full.charAt(newEnd-1)) {
+            oldEnd--; newEnd--;
+        }
+        // A stability-only callback must not notify text watchers or disturb the selection.
+        boolean changed=oldEnd!=prefix || newEnd!=prefix;
+        int tail=stable>=placed.length() ? insertionEnd :
+            start+ReviewCaret.floor(placed,Math.max(0,stable));
+        if (!changed && insertionMark==null && (tail==insertionEnd
+                ? current.getSpanStart(pendingWord)<0
+                : current.getSpanStart(pendingWord)==tail && current.getSpanEnd(pendingWord)==insertionEnd)) return;
+        applying=true;
+        try {
+            clearDictationMarks(current);
+            if (changed) {
+                // A shared high surrogate is not a safe edit boundary.
+                if (prefix>0 && Character.isHighSurrogate(full.charAt(prefix-1))) prefix--;
+                if (newEnd<full.length() && Character.isLowSurrogate(full.charAt(newEnd))) {
+                    oldEnd++; newEnd++;
+                }
+                current.replace(prefix,oldEnd,full,prefix,newEnd);
+            }
+            if (tail<insertionEnd && insertionEnd<=current.length())
+                current.setSpan(pendingWord,tail,insertionEnd,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        } finally {
+            applying=false;
+        }
+        if (!changed) return;
+        if (editedValue!=null && editor.hasFocus() && oldCursor>=0 && oldAnchor>=0) {
+            editor.setSelection(Math.min(oldAnchor,current.length()),Math.min(oldCursor,current.length()));
+            return;
+        }
+        int cursor=Math.min(insertionEnd,current.length());
+        editor.setSelection(cursor);
+        long revision=editorRevision;
+        editor.post(() -> {
+            if (editorRevision==revision && editor.getSelectionEnd()==cursor && !editor.hasSelection())
+                editor.bringPointIntoView(cursor);
+        });
     }
     @Override
     public void text(String next, int stable) {
@@ -1208,14 +1259,22 @@ public class MainActivity extends Page implements Engine.Listener {
         });
     }
     @Override
+    public void missingOpening(String text) {
+        showUnverified(text, true);
+    }
+    @Override
     public void unverified(String text) {
+        showUnverified(text, false);
+    }
+    private void showUnverified(String text, boolean openingLost) {
         checkingDraft=false;
         if (returning) requestNeedsReview=true;
         showText(text, Integer.MAX_VALUE);
         engine = null;
         phase = "unverified";
         draw();
-        if (retryEngine != null) hint("Проверку можно повторить до первой правки.");
+        if (openingLost) hint("Не удалось проверить начало записи. Сверьте текст перед вставкой.");
+        else if (retryEngine != null) hint("Проверку можно повторить до первой правки.");
         else hint("Не удалось проверить всю запись. Проверьте текст перед отправкой.");
     }
     @Override

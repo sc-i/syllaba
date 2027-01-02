@@ -91,6 +91,14 @@ impl Fbank {
                 *v = x[s as usize - off];
             }
         }
+        // The full-context decoder pads every window with digital
+        // silence. Only exact zeros have a known spectrum here. Quiet
+        // speech and windows crossing the padding still take the FFT.
+        if w.iter().all(|&x| x == 0.0) {
+            let count = out.len().min(BINS);
+            out[..count].fill(f32::EPSILON.ln());
+            return;
+        }
         let mean = w.iter().sum::<f32>() / LEN as f32;
         w.iter_mut().for_each(|v| *v -= mean);
         for j in (1..LEN).rev() {
@@ -179,5 +187,28 @@ impl Fbank {
             }
             len <<= 1;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zero_padding_only_skips_wholly_silent_windows() {
+        let bank = Fbank::new();
+        let mut audio = [0.0; 960];
+        let silent = [f32::EPSILON.ln(); BINS];
+        let mut out = [0.0; BINS];
+        bank.frame(&audio, 0, 0, &mut out);
+        assert_eq!(out, silent);
+        audio[240] = -0.02;
+        let features = bank.frames(&audio, 0, Fbank::num_frames(audio.len()));
+        // The 400-sample windows of frames 0, 1 and 2 cover sample
+        // 240 at offsets 360, 200 and 40, followed by pure padding.
+        assert_ne!(&features[..BINS], &silent);
+        assert_ne!(&features[BINS..2 * BINS], &silent);
+        assert_ne!(&features[2 * BINS..3 * BINS], &silent);
+        assert!(features[3 * BINS..].chunks_exact(BINS).all(|f| f == silent));
     }
 }

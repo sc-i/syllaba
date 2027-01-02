@@ -38,12 +38,15 @@ pub struct ContextGraph {
 impl ContextGraph {
     /// Build a context graph from raw prioritized text sources `(text, weight)` using `pieces` and `allowed_ids`.
     /// Returns `None` if no biasable phrases are extracted.
-    pub fn from_sources(pieces: &[String], allowed_ids: &[u32], sources: &[(&str, f32)], score: f32) -> Option<Self> {
+    pub fn from_sources(
+        pieces: &[String], allowed_ids: &[u32], sources: &[(&str, f32)], score: f32, observed: &[&str],
+    ) -> Option<Self> {
         let phrases = extract_phrases(pieces, allowed_ids, sources, MAX_PHRASES);
-        if phrases.is_empty() {
+        if phrases.is_empty() && observed.is_empty() {
             return None;
         }
-        let refs: Vec<&str> = phrases.iter().map(|s| s.as_str()).collect();
+        // Keep the mined names and the independently corroborated phrases.
+        let refs: Vec<&str> = phrases.iter().map(|s| s.as_str()).chain(observed.iter().copied()).collect();
         Self::from_phrases(pieces, allowed_ids, &refs, score)
     }
 
@@ -521,6 +524,22 @@ mod tests {
     }
 
     #[test]
+    fn observed_phrase_does_not_boost_a_connector_by_itself() {
+        let pieces = ["<blk>", "▁Notes", "▁а", "▁потом", "▁t", "iny", "as", "r"]
+            .map(String::from);
+        let allowed: Vec<u32> = (1..pieces.len() as u32).collect();
+        let cg = ContextGraph::from_sources(&pieces, &allowed, &[("tinyasr", 1.3)], 1.0,
+            &["Notes а потом"]).unwrap();
+        assert_eq!(cg.step(0, 2), (0, 0.0));
+        let (name, first) = cg.step(0, 1);
+        let (link, second) = cg.step(name, 2);
+        assert_eq!(first + second + cg.finalize(link), 0.0);
+        let (end, third) = cg.step(link, 3);
+        assert!(first + second + third + cg.finalize(end) > 0.0);
+        assert!(cg.step(0, 4).1 > 0.0);
+    }
+
+    #[test]
     fn bpe_filter_drops_common_single_piece_words() {
         let pieces: Vec<String> = vec![
             "<blk>", "▁the", "▁channel", "▁official", "▁hello", "▁video",
@@ -568,8 +587,8 @@ mod tests {
             "a_b_c 1234567890 ---...!!!",
         ];
         for s in nasty {
-            let _ = ContextGraph::from_sources(&pieces, &allowed, &[(s, 2.0), (s, 1.0)], f32::NAN);
-            let _ = ContextGraph::from_sources(&pieces, &allowed, &[(s, -1.0)], f32::INFINITY);
+            let _ = ContextGraph::from_sources(&pieces, &allowed, &[(s, 2.0), (s, 1.0)], f32::NAN, &[]);
+            let _ = ContextGraph::from_sources(&pieces, &allowed, &[(s, -1.0)], f32::INFINITY, &[]);
             let _ = ContextGraph::from_phrases(&pieces, &allowed, &[s], 0.0);
         }
         if let Some(cg) = ContextGraph::from_phrases(&pieces, &allowed, &["добрый"], 1.5) {

@@ -13,13 +13,14 @@ import android.view.animation.DecelerateInterpolator;
 /** Voice action artwork. Gestures, semantics and the selected action belong to its parent. */
 public class VoiceControlView extends View {
     // All coordinates are relative to the centre of a 66 dp button.
-    private static final float[] WAVE = { .55f, .85f, 1f, .65f, .84f, .58f, .36f, .52f, .32f, .16f };
-    private final float[] levels = new float[WAVE.length];
+    private final VoiceArtwork artwork = new VoiceArtwork();
+    private final float[] levels = new float[10];
+    private boolean orbit;
+    private int rim;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path check = new Path(), copy = new Path();
     private final ValueAnimator press = ValueAnimator.ofFloat(0f, 1f);
     private final DecelerateInterpolator down = new DecelerateInterpolator();
-    private static final float[] OFFSETS = { 0, 6, 12, 20, 26, 34, 41, 47, 55, 61 };
     private int accent, onAccent, focus, soft;
     private boolean secondary, keyboard;
     private String phase = "";
@@ -63,7 +64,10 @@ public class VoiceControlView extends View {
     void updatePalette() {
         Appearance colors = Appearance.current(getContext());
         accent = colors.accent;
-        onAccent = colors.onAccent;
+        orbit = colors.orbit;
+        artwork.palette(colors);
+        rim = colors.metal;
+        onAccent = 0xff1b2436;
         soft = colors.alternate;
         focus = colors.focus;
         invalidate();
@@ -116,7 +120,7 @@ public class VoiceControlView extends View {
     public void level(float normalized) {
         if (!"listening".equals(phase)) return;
         float next = Float.isNaN(normalized) ? 0 : Math.max(0, Math.min(1, normalized));
-        if (targetLevel == next) return;
+        if (targetLevel == next || !PanelSettingsActivity.motion(getContext())) return;
         targetLevel = next;
         invalidate();
     }
@@ -184,29 +188,6 @@ public class VoiceControlView extends View {
         return changing;
     }
 
-    private void drawWave(Canvas canvas, float radius, float halfWidth, boolean signal) {
-        float start = radius + 12;
-        float available = halfWidth - start - 2;
-        if (available < OFFSETS[1]) return;
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(3);
-        float max = keyboard || getHeight() < dp(90) ? 8 : getHeight() < dp(112) ? 16 : 28;
-        int count = 0;
-        for (; count < OFFSETS.length && OFFSETS[count] <= available; count++) {
-            float x = start + OFFSETS[count];
-            float h = signal ? .3f + (max - 1.8f) * WAVE[count] * levels[count] : .3f;
-            paint.setColor(signal ? accent : alpha(accent, 105));
-            canvas.drawLine(-x, -h, -x, h, paint);
-            canvas.drawLine(x, -h, x, h, paint);
-        }
-        float end = start + OFFSETS[count-1] + 8;
-        if (count >= 3 && end + 3 <= halfWidth) {
-            paint.setStyle(Paint.Style.FILL);
-            paint.setColor(LinePalette.SPARK);
-            canvas.drawCircle(end, 0, 3, paint);
-        }
-    }
-
     @Override protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
         float cx = getWidth() / 2f, cy = getHeight() / 2f, density = dp(1);
@@ -222,7 +203,8 @@ public class VoiceControlView extends View {
         canvas.scale(density, density);
         float radius = diameter / 2f;
         // The stop icon and the parent's status describe capture without movement.
-        drawWave(canvas, radius, cx / density, motion && (listening || "paused".equals(phase)));
+        if (!secondary) artwork.surround(canvas, radius, cx / density, cy / density, levels,
+                motion && (listening || "paused".equals(phase)), orbit);
         if (isFocused()) {
             paint.setColor(focus);
             paint.setStyle(Paint.Style.STROKE);
@@ -231,20 +213,18 @@ public class VoiceControlView extends View {
         }
         canvas.scale(scale, scale);
         paint.setStyle(Paint.Style.FILL);
-        paint.setColor(secondary ? soft : accent);
+        paint.setColor(secondary ? soft : LinePalette.BRASS);
         canvas.drawCircle(0, 0, radius, paint);
-        if (secondary) {
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setColor(accent);
-            paint.setStrokeWidth(1.8f);
-            canvas.drawCircle(0, 0, radius - 1, paint);
-        }
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setColor(secondary ? accent : rim);
+        paint.setStrokeWidth(secondary ? 1.8f : 1.35f);
+        canvas.drawCircle(0, 0, radius - .65f, paint);
         float unit = Math.max(.80f, Math.min(1f, diameter / 66f));
         canvas.scale(unit, unit);
         drawAction(canvas, listening, motion, now);
         canvas.restore();
         if (isShown() && motion && getWindowVisibility()==VISIBLE) {
-            if (changing || busy() && fraction<0) postInvalidateOnAnimation();
+            if (changing || busy() && fraction<0) postInvalidateDelayed(25);
             else if (busy() && pass.moving(now)) postInvalidateDelayed(25);
         }
     }
@@ -273,16 +253,13 @@ public class VoiceControlView extends View {
             canvas.drawLine(-7, -2, 7, -2, paint);
             canvas.drawLine(-5, 3, 5, 3, paint);
         } else {
-            canvas.drawRoundRect(-5.4f, -14, 5.4f, 3.6f, 5.4f, 5.4f, paint);
-            canvas.drawArc(-10, -11, 10, 9, 0, 180, false, paint);
-            canvas.drawLine(0, 9, 0, 14, paint);
-            canvas.drawLine(-4.5f, 14, 4.5f, 14, paint);
+            StudioMic.draw(canvas, paint, 0, 0, 1);
             paint.setStyle(Paint.Style.FILL);
             if ("error".equals(phase)) {
-                canvas.drawLine(13,-14,13,-8,paint);
-                canvas.drawCircle(13,-3,1.5f,paint);
+                canvas.drawLine(15,-14,15,-9,paint);
+                canvas.drawCircle(15,-4,1.5f,paint);
             } else if ("permission".equals(phase)) {
-                canvas.drawCircle(12, -12, 2.5f, paint);
+                canvas.drawCircle(14, -12, 2.5f, paint);
             }
         }
     }

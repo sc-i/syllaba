@@ -657,6 +657,7 @@ public final class DictationPanel extends FrameLayout {
         status.setPadding(d(8),0,d(7),0);
         head.addView(status,lp(-2,-1,0));
         timer = line("", 14, sub, false);
+        timer.setTypeface(android.graphics.Typeface.MONOSPACE);
         timer.setTextDirection(TEXT_DIRECTION_LTR);
         timer.setFontFeatureSettings("tnum");
         timer.setGravity(Gravity.CENTER_VERTICAL);
@@ -697,12 +698,12 @@ public final class DictationPanel extends FrameLayout {
         middle.setOrientation(wide ? HORIZONTAL : VERTICAL);
         card = new LinearLayout(c);
         card.setOrientation(VERTICAL);
-        card.setBackground(shape(surface, 20, c));
+        card.setBackground(shape(surface, 10, c));
         card.setPadding(d(16),d(8),d(16),d(8));
         meta = line("", 14, accent, true);
         card.addView(meta,lp(-1,21,0));
         transcript = new PanelText(c);
-        transcript.setTextSize(small || wide ? 17 : 18);
+        transcript.setTextSize(small || wide ? 17 : 19);
         transcript.setGravity(Gravity.START | Gravity.TOP);
         transcript.setLineSpacing(d(2), 1f);
         transcript.setTextDirection(TEXT_DIRECTION_FIRST_STRONG);
@@ -1400,6 +1401,7 @@ public final class DictationPanel extends FrameLayout {
             }
             if ("loading".equals(state) || "idle".equals(state)) transcript.resetScroll();
             strip.reset();
+            if ("refining".equals(state)) strip.beginPass();
             main.progress(-1);
             language.setEnabled(!active && !blocked || paused && correctionOptions.size() > 1);
             updateLanguage();
@@ -1859,17 +1861,8 @@ public final class DictationPanel extends FrameLayout {
                 case "down":
                     path.moveTo(6,9); path.lineTo(12,15); path.lineTo(18,9);
                     c.drawPath(path,p); break;
-                case "logo":
-                    c.drawCircle(12, 12, 10.3f, p);
-                    c.drawRoundRect(9.7f, 6, 14.3f, 14, 2.3f, 2.3f, p);
-                    c.drawArc(7.5f, 9.5f, 16.5f, 17.5f, 0, 180, false, p);
-                    c.drawLine(12, 17.5f, 12, 19.5f, p);
-                    break;
                 case "mic":
-                    c.drawRoundRect(9, 3, 15, 15, 3, 3, p);
-                    c.drawArc(6, 8, 18, 19, 0, 180, false, p);
-                    c.drawLine(12, 19, 12, 22, p);
-                    c.drawLine(9, 22, 15, 22, p);
+                    StudioMic.draw(c, p, 12, 12, .63f);
                     break;
                 case "stop":
                     p.setStyle(Paint.Style.FILL);
